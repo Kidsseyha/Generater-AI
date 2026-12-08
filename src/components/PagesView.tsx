@@ -26,6 +26,8 @@ import {
   signOutAccount,
   loadOrCreateUserProfile,
   saveUserMinutes,
+  explainGoogleSignInError,
+  type GoogleSignInErrorDetails,
 } from '../firebase';
 import type { User } from 'firebase/auth';
 
@@ -768,6 +770,8 @@ export const StudioView: React.FC<{
   const [authReady, setAuthReady] = useState(false);
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
+  const [authErrorInfo, setAuthErrorInfo] =
+    useState<GoogleSignInErrorDetails | null>(null);
 
   const ellaMain = VOICE_MODELS.find((m) => m.id === 'v-a99afe') ?? VOICE_MODELS[0];
   const ellaTurbo = VOICE_MODELS.find((m) => m.id === 'v-534607') ?? VOICE_MODELS[1];
@@ -777,6 +781,9 @@ export const StudioView: React.FC<{
     const unsubscribe = subscribeToAuth(({ authReady: ready, user }) => {
       setAuthReady(ready);
       setAuthUser(user);
+      if (user) {
+        setAuthErrorInfo(null);
+      }
     });
     return () => {
       unsubscribe();
@@ -793,32 +800,32 @@ export const StudioView: React.FC<{
           setMinutesRemaining(profile.minutesRemaining);
         }
       })
-      .catch((err) => {
-        if (!cancelled) {
-          onShowToast(
-            err instanceof Error ? err.message : 'Unable to load account profile.'
-          );
-        }
+      .catch(() => {
+        // Keep local fallback balance if Firestore profile read fails
       });
     return () => {
       cancelled = true;
     };
-  }, [authReady, authUser, onShowToast]);
+  }, [authReady, authUser]);
 
   const handleGoogleSignIn = async () => {
     if (authLoading) return;
     setAuthLoading(true);
+    setAuthErrorInfo(null);
     try {
       const user = await signInWithGoogleAccount();
+      setAuthUser(user);
       onShowToast(
         isKm
           ? `បានចូលគណនីជា ${user.email || user.displayName || 'Google'}`
           : `Signed in as ${user.email || user.displayName || 'Google'}`
       );
     } catch (err: unknown) {
-      const msg =
-        err instanceof Error ? err.message : 'Google sign-in failed.';
-      onShowToast(msg);
+      const details = explainGoogleSignInError(err);
+      if (details.needsAuthorizedDomain || details.needsEnableGoogleProvider) {
+        setAuthErrorInfo(details);
+      }
+      onShowToast(isKm ? details.userMessageKm : details.userMessageEn);
     } finally {
       setAuthLoading(false);
     }
@@ -827,6 +834,7 @@ export const StudioView: React.FC<{
   const handleGoogleSignOut = async () => {
     try {
       await signOutAccount();
+      setAuthUser(null);
       setMinutesRemaining(14.5);
       onShowToast(isKm ? 'បានចាកចេញពីគណនី' : 'Signed out');
     } catch (err: unknown) {
@@ -990,54 +998,99 @@ export const StudioView: React.FC<{
       </div>
 
       {/* Sign in banner with Google account if not signed in */}
-      {authReady && !authUser && (
-        <div className="card p-4 sm:p-5 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-          <div className="text-xs text-ink-2">
-            <strong className="text-ink block mb-0.5">
-              {isKm ? 'ចូលគណនី Google ដើម្បីរក្សាទុកនាទី និងប្រវត្តិសំឡេង' : 'Sign in with Google to sync minutes & audio history'}
-            </strong>
-            <span>
-              {isKm
-                ? 'សាកល្បងសំឡេង Ella ដោយឥតគិតថ្លៃនៅខាងក្រោម ឬភ្ជាប់គណនី Google របស់អ្នក។'
-                : 'Try Ella right below or connect your Google account to save your studio balance.'}
-            </span>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              disabled={authLoading}
-              onClick={handleGoogleSignIn}
-              className="ctl ctl-dark text-xs gap-2 px-3.5 py-2 disabled:opacity-50"
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
-                <path
-                  fill="#4285F4"
-                  d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
-                />
-                <path
-                  fill="#34A853"
-                  d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
-                />
-                <path
-                  fill="#FBBC05"
-                  d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
-                />
-                <path
-                  fill="#EA4335"
-                  d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
-                />
-              </svg>
+      {!authUser && (
+        <div className="card p-4 sm:p-5 space-y-3">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+            <div className="text-xs text-ink-2">
+              <strong className="text-ink block mb-0.5">
+                {isKm ? 'ចូលគណនី Google ដើម្បីរក្សាទុកនាទី និងប្រវត្តិសំឡេង' : 'Sign in with Google to sync minutes & audio history'}
+              </strong>
               <span>
-                {authLoading
-                  ? isKm
-                    ? 'កំពុងភ្ជាប់…'
-                    : 'Signing in…'
-                  : isKm
-                  ? 'ចូលគណនី Google'
-                  : 'Sign in with Google'}
+                {isKm
+                  ? 'សាកល្បងសំឡេង Ella ដោយឥតគិតថ្លៃនៅខាងក្រោម ឬភ្ជាប់គណនី Google របស់អ្នក។'
+                  : 'Try Ella right below or connect your Google account to save your studio balance.'}
               </span>
-            </button>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={authLoading}
+                onClick={handleGoogleSignIn}
+                className="ctl ctl-dark text-xs gap-2 px-3.5 py-2 disabled:opacity-50 cursor-pointer"
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    fill="#4285F4"
+                    d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                  />
+                  <path
+                    fill="#EA4335"
+                    d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                  />
+                </svg>
+                <span>
+                  {authLoading
+                    ? isKm
+                      ? 'កំពុងភ្ជាប់…'
+                      : 'Signing in…'
+                    : isKm
+                    ? 'ចូលគណនី Google'
+                    : 'Sign in with Google'}
+                </span>
+              </button>
+            </div>
           </div>
+
+          {authErrorInfo && (
+            <div className="p-3 rounded-lg bg-sunk border border-line text-xs text-ink-2 space-y-2">
+              <div className="font-medium text-ink">
+                {isKm ? authErrorInfo.userMessageKm : authErrorInfo.userMessageEn}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {authErrorInfo.needsAuthorizedDomain && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(authErrorInfo.hostname);
+                      onShowToast(
+                        isKm
+                          ? `បានចម្លងដែន "${authErrorInfo.hostname}"`
+                          : `Copied "${authErrorInfo.hostname}"`
+                      );
+                    }}
+                    className="ctl text-[11px] font-mono"
+                  >
+                    {isKm ? 'ចម្លងដែន៖ ' : 'Copy domain: '}
+                    {authErrorInfo.hostname}
+                  </button>
+                )}
+                <a
+                  href={`https://console.firebase.google.com/project/${authErrorInfo.projectId}/authentication/providers`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="ctl text-[11px]"
+                >
+                  {isKm ? 'បើក Google Sign-In ក្នុង Firebase →' : 'Enable Google Provider in Firebase →'}
+                </a>
+                <a
+                  href={`https://console.firebase.google.com/project/${authErrorInfo.projectId}/authentication/settings`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="ctl text-[11px]"
+                >
+                  {isKm ? 'បន្ថែម Authorized Domain →' : 'Add Authorized Domain →'}
+                </a>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
