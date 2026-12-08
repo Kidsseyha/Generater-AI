@@ -1321,47 +1321,68 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 )}
               </div>
 
-              {/* Pick button */}
+              {/* Download voice button */}
               <button
                 type="button"
-                disabled={phase !== 'listen'}
-                onClick={() => handleVote(side)}
+                disabled={!clip?.audioUrl || phase === 'generating'}
+                onClick={() => {
+                  if (!clip?.audioUrl) {
+                    onShowToast(
+                      isKm
+                        ? 'សូមបង្កើតសំឡេង AI ជាមុនសិន មុននឹងទាញយក'
+                        : 'Generate AI voices first before downloading'
+                    );
+                    return;
+                  }
+                  const a = document.createElement('a');
+                  a.href = clip.audioUrl;
+                  const fileSlug =
+                    phase === 'revealed'
+                      ? `${model.name.toLowerCase().replace(/\s+/g, '-')}-voice-${side.toLowerCase()}`
+                      : `vocal-ai-voice-${side.toLowerCase()}`;
+                  a.download = `${fileSlug}.wav`;
+                  document.body.appendChild(a);
+                  a.click();
+                  a.remove();
+                  onShowToast(
+                    isKm
+                      ? `កំពុងទាញយកសំឡេង ${side} (WAV 24kHz)…`
+                      : `Downloading Voice ${side} (24kHz WAV)…`
+                  );
+                }}
                 className={`w-full py-2.5 px-4 rounded-lg text-sm font-medium transition-all flex items-center justify-center gap-2 ${
-                  phase === 'revealed'
-                    ? isWinner
-                      ? 'bg-accent text-on-accent font-semibold'
-                      : 'bg-sunk text-ink-3 cursor-default'
-                    : phase === 'listen' && bothHeard
+                  clip?.audioUrl && phase !== 'generating'
                     ? 'bg-ink text-surface hover:opacity-90 active:scale-[0.99] cursor-pointer'
-                    : phase === 'listen'
-                    ? 'bg-sunk text-ink-2 hover:text-ink border border-line cursor-pointer'
                     : 'bg-sunk text-ink-4 cursor-not-allowed'
                 }`}
               >
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
                 <span>
-                  {phase === 'revealed'
-                    ? isWinner
-                      ? isKm
-                        ? 'បានជ្រើសរើស'
-                        : 'Picked'
-                      : isTie
-                      ? isKm
-                        ? 'ស្មើគ្នា'
-                        : 'Tied'
-                      : '—'
-                    : phase === 'listen' && !bothHeard
+                  {phase === 'generating'
                     ? isKm
-                      ? 'ស្ដាប់ទាំងពីរសិន'
-                      : 'Listen to both first'
+                      ? 'កំពុងបង្កើតសំឡេង…'
+                      : 'Generating voice…'
+                    : clip?.audioUrl
+                    ? isKm
+                      ? `ទាញយកសំឡេង ${side} (.wav)`
+                      : `Download Voice ${side} (.wav)`
                     : isKm
-                    ? 'ជ្រើសមួយនេះ'
-                    : 'Pick this one'}
+                    ? `ទាញយកសំឡេង ${side}`
+                    : `Download Voice ${side}`}
                 </span>
-                {phase === 'listen' && bothHeard && (
-                  <kbd className="hidden sm:inline-block font-mono text-[11px] opacity-65">
-                    {side === 'A' ? '←' : '→'}
-                  </kbd>
-                )}
               </button>
             </div>
           );
