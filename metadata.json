@@ -1,0 +1,6 @@
+{
+  "name": "Khmer Voice Arena — moni.cam",
+  "description": "A blind listening test for Khmer voices: hear two anonymous voices, pick the better one, watch the leaderboard.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="km">
+  <head>
+    <meta charset="UTF-8" />
+    <script>
+      (function () {
+        function ensureWritableFetch(target) {
+          if (!target) return;
+          try {
+            var desc = Object.getOwnPropertyDescriptor(target, 'fetch');
+            if (desc && (desc.get || desc.writable === false) && desc.configurable !== false) {
+              var currentFetch = typeof target.fetch === 'function' ? target.fetch.bind(window) : window.fetch;
+              Object.defineProperty(target, 'fetch', {
+                configurable: true,
+                enumerable: true,
+                get: function () {
+                  return currentFetch;
+                },
+                set: function ( nextFn ) {
+                  if (typeof nextFn === 'function') {
+                    currentFetch = nextFn;
+                  }
+                }
+              });
+            }
+          } catch (e) {}
+        }
+        ensureWritableFetch(window);
+        if (typeof Window !== 'undefined' && Window.prototype) {
+          ensureWritableFetch(Window.prototype);
+        }
+        window.addEventListener(
+          'error',
+          function (event) {
+            var msg = (event && event.message) || '';
+            var file = (event && event.filename) || '';
+            if (
+              msg.indexOf('Cannot set property fetch') !== -1 ||
+              file.indexOf('chrome-extension://') === 0
+            ) {
+              event.stopImmediatePropagation();
+              event.preventDefault();
+              return false;
+            }
+          },
+          true
+        );
+      })();
+    </script>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f1f2f4" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#151516" media="(prefers-color-scheme: dark)" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Vocal AI — Khmer & English Voice Arena</title>
+    <meta name="description" content="A blind listening test for Khmer and English voices: hear two anonymous voices, pick the better one, watch the leaderboard." />
+    <meta property="og:title" content="Vocal AI — Khmer & English Voice Arena" />
+    <meta property="og:description" content="A blind listening test for Khmer and English voices: hear two anonymous voices, pick the better one, watch the leaderboard." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700;900&family=JetBrains+Mono:wght@400;500;600&family=Kantumruy+Pro:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <script>
+      try {
+        var t = null;
+        try { t = localStorage.getItem('arena_theme'); } catch (e) {}
+        if (t === 'dark' || (t !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)) {
+          document.documentElement.classList.add('dark');
+        }
+      } catch (e) {}
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

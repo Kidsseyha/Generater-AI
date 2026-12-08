@@ -1,0 +1,1418 @@
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import {
+  VOICE_MODELS,
+  KHMER_SENTENCES,
+  CATEGORY_LABELS,
+  POSITIVE_REASONS,
+  ISSUE_REASONS,
+  VoiceModel,
+  KhmerSentence,
+  PromptCategory,
+} from '../data/moniData';
+import { VoiceLogo } from './Icons';
+import {
+  synthesizeRealVoiceClip,
+  revokeVoiceClip,
+  voiceSynth,
+  VoiceAudioClip,
+} from '../utils/audioEngine';
+
+interface ArenaViewProps {
+  lang: 'km' | 'en';
+  onVoteRecorded: (winnerId: string, loserId: string, isTie?: boolean) => void;
+  onShowToast: (msg: string) => void;
+}
+
+// Formats Khmer/English sentence tags like [laughs] and <whisper>...</whisper> just like moni.cam's tL/tN
+export const FormattedKhmerText: React.FC<{ text: string }> = ({ text }) => {
+  const parts: React.ReactNode[] = [];
+  const regex = /(\[[a-zA-Z_-]+\])|(<([a-zA-Z_-]+)>([\s\S]*?)<\/\3>)/g;
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+  let key = 0;
+
+  while ((match = regex.exec(text)) !== null) {
+    if (match.index > lastIdx) {
+      parts.push(text.slice(lastIdx, match.index));
+    }
+    if (match[1]) {
+      parts.push(
+        <span
+          key={key++}
+          className="inline-block font-mono text-[0.72em] font-medium text-accent-ink bg-accent-soft rounded-md px-1.5 py-0.5 mx-0.5 align-baseline leading-none"
+        >
+          {match[1]}
+        </span>
+      );
+    } else if (match[2]) {
+      const tag = match[3];
+      const inner = match[4];
+      parts.push(
+        <span key={key++} className="inline">
+          <span className="inline-block font-mono text-[0.68em] font-medium text-accent-ink bg-accent-soft rounded-l-md px-1.5 py-0.5 ml-0.5 align-baseline leading-none">
+            {tag}:
+          </span>
+          <span className="underline decoration-accent/55 decoration-dotted underline-offset-4 px-1">
+            {inner}
+          </span>
+        </span>
+      );
+    }
+    lastIdx = match.index + match[0].length;
+  }
+
+  if (lastIdx < text.length) {
+    parts.push(text.slice(lastIdx));
+  }
+
+  return <>{parts}</>;
+};
+
+export function extractSentenceInfo(
+  rawText: string,
+  baseSentence?: KhmerSentence | null
+): KhmerSentence {
+  const trimmed = rawText.trim();
+  const matchedPreset =
+    (baseSentence && baseSentence.text.trim() === trimmed ? baseSentence : null) ??
+    KHMER_SENTENCES.find((s) => s.text.trim() === trimmed) ??
+    null;
+
+  if (matchedPreset) {
+    return matchedPreset;
+  }
+
+  const hasKm = /[\u1780-\u17FF]/.test(trimmed);
+  const hasEn = /[A-Za-z]/.test(trimmed);
+  const lang: 'km' | 'en' | 'mix' =
+    hasKm && hasEn ? 'mix' : hasKm ? 'km' : 'en';
+
+  const hasWhisper = /<whisper>[\s\S]*?<\/whisper>/i.test(trimmed);
+  const hasLaugh = /\[laughs?\]|\[chuckles?\]|<laugh>/i.test(trimmed);
+  const hasSigh = /\[sighs?\]|<breath>/i.test(trimmed);
+  const hasGasp = /\[gasps?\]|<gasp>/i.test(trimmed);
+  const hasAnyTag =
+    hasWhisper ||
+    hasLaugh ||
+    hasSigh ||
+    hasGasp ||
+    /\[[a-zA-Z_-]+\]|<([a-zA-Z_-]+)>[\s\S]*?<\/\1>/.test(trimmed);
+
+  const hasExclamation = /[!！]/.test(trimmed);
+  const hasQuestion = /[?？]/.test(trimmed);
+  const hasNumbersOrAcronyms = /[0-9០-៩]|[$%៛]|\b[A-Z]{2,}\b/.test(trimmed);
+  const sentenceCount =
+    (trimmed.match(/[។៕.!?]+/g) || []).length ||
+    trimmed.split(/\r?\n+/).filter(Boolean).length ||
+    1;
+  const isParagraphOrNarration =
+    trimmed.includes('\n') || trimmed.length > 135 || sentenceCount >= 2;
+
+  let category: PromptCategory = 'conversational';
+  if (hasAnyTag) {
+    category = 'expressive';
+  } else if (hasNumbersOrAcronyms && !isParagraphOrNarration) {
+    category = 'hard';
+  } else if (isParagraphOrNarration) {
+    category = 'narration';
+  }
+
+  const styleParts: string[] = [];
+  if (hasWhisper) styleParts.push('soft, hushed');
+  if (hasLaugh) styleParts.push('cheerful, spontaneous');
+  if (hasSigh) styleParts.push('reflective, measured');
+  if (hasGasp) styleParts.push('surprised, expressive');
+  if (styleParts.length === 0) {
+    if (isParagraphOrNarration) {
+      styleParts.push('narration, cohesive multi-sentence flow');
+    } else if (hasExclamation) {
+      styleParts.push('enthusiastic, expressive');
+    } else if (hasQuestion) {
+      styleParts.push('inquisitive, natural');
+    } else {
+      styleParts.push('warm, conversational');
+    }
+  }
+  if (hasNumbersOrAcronyms) {
+    styleParts.push('clear number & term articulation');
+  }
+
+  const question: KhmerSentence['question'] =
+    category === 'expressive'
+      ? 'style'
+      : category === 'hard' || category === 'narration'
+      ? 'pron'
+      : 'natural';
+
+  return {
+    id: `custom-${Date.now()}`,
+    text: trimmed,
+    sentence: trimmed,
+    lang,
+    category,
+    style: styleParts.join(', '),
+    question,
+    exp: category === 'expressive',
+  };
+}
+
+interface WaveformPlayerProps {
+  clip: VoiceAudioClip | null;
+  canSynthesizeOnPlay?: boolean;
+  isPlaying: boolean;
+  progress: number;
+  nudgePlay?: boolean;
+  onTogglePlay: () => void;
+  onSeek: (fraction: number) => void;
+  lang: 'km' | 'en';
+}
+
+export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
+  clip,
+  canSynthesizeOnPlay = false,
+  isPlaying,
+  progress,
+  nudgePlay,
+  onTogglePlay,
+  onSeek,
+  lang,
+}) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  const handleBarClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!containerRef.current || !clip) return;
+    const rect = containerRef.current.getBoundingClientRect();
+    const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    onSeek(frac);
+  };
+
+  const peaks = clip?.peaks ?? Array.from({ length: 52 }, () => 0.12);
+
+  return (
+    <div className="flex items-center gap-3">
+      <button
+        type="button"
+        onClick={onTogglePlay}
+        disabled={!clip && !canSynthesizeOnPlay}
+        aria-label={
+          isPlaying
+            ? lang === 'km'
+              ? 'ផ្អាក'
+              : 'Pause'
+            : progress > 0.01 && progress < 0.98
+            ? lang === 'km'
+              ? 'បន្ត'
+              : 'Continue'
+            : lang === 'km'
+            ? 'ចាក់'
+            : 'Play'
+        }
+        title={
+          isPlaying
+            ? lang === 'km'
+              ? 'ផ្អាក'
+              : 'Pause'
+            : progress > 0.01 && progress < 0.98
+            ? lang === 'km'
+              ? 'បន្តស្ដាប់'
+              : 'Continue'
+            : lang === 'km'
+            ? 'ចាក់'
+            : 'Play'
+        }
+        className={`relative w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-transform active:scale-95 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer ${
+          nudgePlay && !isPlaying
+            ? 'bg-accent text-on-accent shadow-[0_0_0_6px_rgba(48,209,88,0.18)] animate-pulse'
+            : 'bg-ink text-surface hover:opacity-85'
+        }`}
+      >
+        {isPlaying ? (
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor">
+            <rect x="2" y="1.5" width="3" height="9" rx="0.8" />
+            <rect x="7" y="1.5" width="3" height="9" rx="0.8" />
+          </svg>
+        ) : (
+          <svg
+            width="12"
+            height="12"
+            viewBox="0 0 12 12"
+            fill="currentColor"
+            className="translate-x-[0.5px]"
+          >
+            <path d="M2.5 1.8a.7.7 0 0 1 1.07-.6l6.7 4.2a.7.7 0 0 1 0 1.2l-6.7 4.2a.7.7 0 0 1-1.07-.6V1.8Z" />
+          </svg>
+        )}
+      </button>
+
+      <div
+        ref={containerRef}
+        onClick={handleBarClick}
+        className="flex-1 min-w-0 h-9 flex items-center justify-between gap-[2px] cursor-pointer select-none py-1"
+      >
+        {peaks.map((peak, idx) => {
+          const barFrac = idx / peaks.length;
+          const isPlayed = progress > barFrac;
+          const heightPx = Math.max(4, Math.round(peak * 30));
+          return (
+            <div
+              key={idx}
+              className="flex-1 rounded-full transition-colors duration-75"
+              style={{
+                height: `${heightPx}px`,
+                minWidth: '2px',
+                backgroundColor: isPlayed
+                  ? 'var(--color-wave)'
+                  : 'var(--color-ink-4)',
+              }}
+            />
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+
+export const ArenaView: React.FC<ArenaViewProps> = ({
+  lang,
+  onVoteRecorded,
+  onShowToast,
+}) => {
+  const isKm = lang === 'km';
+  const [phase, setPhase] = useState<'idle' | 'generating' | 'listen' | 'revealed'>('idle');
+  const [autoMode, setAutoMode] = useState<boolean>(false);
+  const [promptLang, setPromptLang] = useState<'all' | 'km' | 'en'>('all');
+  const [customMode, setCustomMode] = useState<boolean>(true);
+  const [customText, setCustomText] = useState<string>(KHMER_SENTENCES[0].text);
+  const [activeSentence, setActiveSentence] = useState<KhmerSentence>(KHMER_SENTENCES[0]);
+  const [pair, setPair] = useState<[VoiceModel, VoiceModel]>([
+    VOICE_MODELS[0],
+    VOICE_MODELS[2],
+  ]);
+  const [clips, setClips] = useState<[VoiceAudioClip | null, VoiceAudioClip | null]>([
+    null,
+    null,
+  ]);
+  const [synthError, setSynthError] = useState<string | null>(null);
+
+  const [playingSide, setPlayingSide] = useState<'A' | 'B' | null>(null);
+  const [progressA, setProgressA] = useState<number>(0);
+  const [progressB, setProgressB] = useState<number>(0);
+  const [heardA, setHeardA] = useState<boolean>(false);
+  const [heardB, setHeardB] = useState<boolean>(false);
+  const [nudgeSide, setNudgeSide] = useState<'A' | 'B' | null>(null);
+
+  const [choice, setChoice] = useState<'A' | 'B' | 'tie' | null>(null);
+  const [eloDelta, setEloDelta] = useState<[number, number]>([0, 0]);
+
+  // Post-vote feedback state
+  const [feedbackOpen, setFeedbackOpen] = useState<boolean>(false);
+  const [feedbackSent, setFeedbackSent] = useState<boolean>(false);
+  const [positiveTags, setPositiveTags] = useState<string[]>([]);
+  const [issueTags, setIssueTags] = useState<string[]>([]);
+  const [feedbackNote, setFeedbackNote] = useState<string>('');
+
+  const autoTimerRef = useRef<number | null>(null);
+  const sentenceIndexRef = useRef<number>(-1);
+  const requestSeqRef = useRef<number>(0);
+  const clipsRef = useRef<[VoiceAudioClip | null, VoiceAudioClip | null]>([null, null]);
+
+  useEffect(() => {
+    clipsRef.current = clips;
+  }, [clips]);
+
+  const clearAutoTimer = () => {
+    if (autoTimerRef.current) {
+      window.clearTimeout(autoTimerRef.current);
+      autoTimerRef.current = null;
+    }
+  };
+
+  // Pick two distinct models weighted toward realistic arena matchups
+  const pickRandomPair = useCallback((): [VoiceModel, VoiceModel] => {
+    const pool = [...VOICE_MODELS];
+    const idxA = Math.floor(Math.random() * pool.length);
+    const modelA = pool[idxA];
+    pool.splice(idxA, 1);
+    const idxB = Math.floor(Math.random() * pool.length);
+    const modelB = pool[idxB];
+    return [modelA, modelB];
+  }, []);
+
+  const stopAudio = useCallback(() => {
+    voiceSynth.stop();
+    setPlayingSide(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      voiceSynth.stop();
+      clearAutoTimer();
+      revokeVoiceClip(clipsRef.current[0]);
+      revokeVoiceClip(clipsRef.current[1]);
+    };
+  }, []);
+
+  const playClip = useCallback(
+    (
+      side: 'A' | 'B',
+      clipToPlay?: VoiceAudioClip | null,
+      chainToB = false,
+      startFraction?: number
+    ) => {
+      const targetClip = clipToPlay ?? (side === 'A' ? clips[0] : clips[1]);
+      if (!targetClip) return;
+
+      if (playingSide === side && startFraction === undefined) {
+        const pausedFrac = voiceSynth.pause();
+        if (side === 'A') {
+          setProgressA((prev) => (pausedFrac > 0 ? pausedFrac : prev));
+        } else {
+          setProgressB((prev) => (pausedFrac > 0 ? pausedFrac : prev));
+        }
+        setPlayingSide(null);
+        return;
+      }
+
+      const currentProg = side === 'A' ? progressA : progressB;
+      const effectiveStart =
+        startFraction !== undefined
+          ? startFraction
+          : currentProg > 0.01 && currentProg < 0.98
+          ? currentProg
+          : 0;
+
+      setNudgeSide(null);
+      setPlayingSide(side);
+      if (side === 'A') setProgressA(effectiveStart);
+      else setProgressB(effectiveStart);
+
+      voiceSynth.play(
+        targetClip,
+        (prog) => {
+          if (side === 'A') {
+            setProgressA(prog);
+            if (prog > 0.25) setHeardA(true);
+          } else {
+            setProgressB(prog);
+            if (prog > 0.25) setHeardB(true);
+          }
+        },
+        () => {
+          if (side === 'A') {
+            setProgressA(1);
+            setHeardA(true);
+          } else {
+            setProgressB(1);
+            setHeardB(true);
+          }
+          setPlayingSide(null);
+
+          // Automatically advance from A to B on sequential replay or first listen
+          if (side === 'A' && (chainToB || !heardB)) {
+            window.setTimeout(() => {
+              const clipB = clipsRef.current[1];
+              if (clipB) {
+                setPlayingSide('B');
+                setProgressB(0);
+                voiceSynth.play(
+                  clipB,
+                  (pB) => {
+                    setProgressB(pB);
+                    if (pB > 0.25) setHeardB(true);
+                  },
+                  () => {
+                    setProgressB(1);
+                    setHeardB(true);
+                    setPlayingSide(null);
+                  }
+                );
+              }
+            }, 320);
+          }
+        },
+        {
+          startFraction: effectiveStart,
+          resumeIfSameClip: startFraction === undefined && effectiveStart > 0,
+        }
+      );
+    },
+    [clips, playingSide, progressA, progressB, heardB]
+  );
+
+  const pickNextSentence = useCallback(
+    (langFilter: 'all' | 'km' | 'en' = promptLang): KhmerSentence => {
+      const filtered =
+        langFilter === 'km'
+          ? KHMER_SENTENCES.filter((s) => s.lang === 'km' || s.lang === 'mix')
+          : langFilter === 'en'
+          ? KHMER_SENTENCES.filter((s) => s.lang === 'en')
+          : KHMER_SENTENCES;
+      const list = filtered.length > 0 ? filtered : KHMER_SENTENCES;
+      sentenceIndexRef.current = (sentenceIndexRef.current + 1) % list.length;
+      return list[sentenceIndexRef.current];
+    },
+    [promptLang]
+  );
+
+  const startRound = useCallback(
+    async (overrideText?: string, forceNextSample = false) => {
+      clearAutoTimer();
+      stopAudio();
+      voiceSynth.unlock();
+      setSynthError(null);
+
+      revokeVoiceClip(clipsRef.current[0]);
+      revokeVoiceClip(clipsRef.current[1]);
+      setClips([null, null]);
+
+      let sentence: KhmerSentence;
+      const trimmed = overrideText !== undefined ? overrideText.trim() : '';
+      if (!forceNextSample && trimmed.length >= 2) {
+        sentence = extractSentenceInfo(trimmed, activeSentence);
+        setCustomText(trimmed);
+        setCustomMode(false);
+      } else {
+        sentence = pickNextSentence();
+        setCustomText(sentence.text);
+        setCustomMode(false);
+      }
+
+      const newPair = pickRandomPair();
+      const seqId = ++requestSeqRef.current;
+
+      setActiveSentence(sentence);
+      setPair(newPair);
+      setPhase('generating');
+      setChoice(null);
+      setHeardA(false);
+      setHeardB(false);
+      setProgressA(0);
+      setProgressB(0);
+      setNudgeSide(null);
+      setFeedbackOpen(false);
+      setFeedbackSent(false);
+      setPositiveTags([]);
+      setIssueTags([]);
+      setFeedbackNote('');
+
+      try {
+        const [clipA, clipB] = await Promise.all([
+          synthesizeRealVoiceClip(newPair[0].id, sentence.text, 'A', {
+            style: sentence.style,
+            category: sentence.category,
+            lang: sentence.lang,
+          }),
+          synthesizeRealVoiceClip(newPair[1].id, sentence.text, 'B', {
+            style: sentence.style,
+            category: sentence.category,
+            lang: sentence.lang,
+            avoidModelId: newPair[0].id,
+          }),
+        ]);
+        if (requestSeqRef.current !== seqId) {
+          revokeVoiceClip(clipA);
+          revokeVoiceClip(clipB);
+          return;
+        }
+
+        setClips([clipA, clipB]);
+        setPhase('listen');
+
+        // Auto-start playback of Voice A -> Voice B
+        window.setTimeout(() => {
+          if (requestSeqRef.current !== seqId) return;
+          setPlayingSide('A');
+          voiceSynth.play(
+            clipA,
+            (pA) => {
+              setProgressA(pA);
+              if (pA > 0.25) setHeardA(true);
+            },
+            () => {
+              setProgressA(1);
+              setHeardA(true);
+              setPlayingSide(null);
+              window.setTimeout(() => {
+                if (requestSeqRef.current !== seqId) return;
+                setPlayingSide('B');
+                voiceSynth.play(
+                  clipB,
+                  (pB) => {
+                    setProgressB(pB);
+                    if (pB > 0.25) setHeardB(true);
+                  },
+                  () => {
+                    setProgressB(1);
+                    setHeardB(true);
+                    setPlayingSide(null);
+                  },
+                  {
+                    onAutoplayBlocked: () => {
+                      setPlayingSide(null);
+                      setNudgeSide('B');
+                    },
+                  }
+                );
+              }, 300);
+            },
+            {
+              onAutoplayBlocked: () => {
+                setPlayingSide(null);
+                setNudgeSide('A');
+              },
+            }
+          );
+        }, 80);
+      } catch (err: unknown) {
+        if (requestSeqRef.current !== seqId) return;
+        const message =
+          err instanceof Error
+            ? err.message
+            : 'Unable to synthesize speech audio.';
+        setSynthError(message);
+        setPhase('idle');
+        onShowToast(message);
+      }
+    },
+    [activeSentence, pickNextSentence, pickRandomPair, stopAudio, onShowToast]
+  );
+
+  const handleVote = useCallback(
+    (picked: 'A' | 'B' | 'tie') => {
+      if (phase !== 'listen') return;
+      if (!heardA || !heardB) {
+        const missing = !heardA ? 'A' : 'B';
+        setNudgeSide(missing);
+        onShowToast(
+          isKm
+            ? `សូមស្ដាប់សំឡេង ${missing} សិន មុននឹងជ្រើសរើស`
+            : `Listen to Voice ${missing} before picking`
+        );
+        playClip(missing);
+        return;
+      }
+
+      stopAudio();
+      setChoice(picked);
+      setPhase('revealed');
+
+      // Calculate standard Elo delta (K=16)
+      const [modelA, modelB] = pair;
+      const expectedA = 1 / (1 + Math.pow(10, (modelB.elo - modelA.elo) / 400));
+      const scoreA = picked === 'A' ? 1 : picked === 'B' ? 0 : 0.5;
+      const deltaA = Math.max(1, Math.round(Math.abs(16 * (scoreA - expectedA))));
+      const signedA =
+        picked === 'A' ? deltaA : picked === 'B' ? -deltaA : scoreA >= expectedA ? 1 : -1;
+      const signedB = -signedA;
+      setEloDelta([signedA, signedB]);
+
+      if (picked === 'A') {
+        onVoteRecorded(modelA.id, modelB.id, false);
+      } else if (picked === 'B') {
+        onVoteRecorded(modelB.id, modelA.id, false);
+      } else {
+        onVoteRecorded(modelA.id, modelB.id, true);
+      }
+
+      if (autoMode) {
+        clearAutoTimer();
+        autoTimerRef.current = window.setTimeout(() => {
+          startRound();
+        }, 2800);
+      }
+    },
+    [
+      phase,
+      heardA,
+      heardB,
+      pair,
+      autoMode,
+      isKm,
+      onShowToast,
+      onVoteRecorded,
+      playClip,
+      startRound,
+      stopAudio,
+    ]
+  );
+
+  // Keyboard shortcuts matching moni.cam: ←, →, Space, T, R, Enter
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        if (phase === 'listen') handleVote('A');
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        if (phase === 'listen') handleVote('B');
+      } else if (e.key === 't' || e.key === 'T') {
+        if (phase === 'listen' && activeSentence.category === 'expressive') {
+          e.preventDefault();
+          handleVote('tie');
+        }
+      } else if (e.key === ' ') {
+        if (phase === 'listen' || phase === 'revealed') {
+          e.preventDefault();
+          if (playingSide) {
+            playClip(playingSide);
+          } else if (progressA > 0.01 && progressA < 0.98) {
+            playClip('A');
+          } else if (progressB > 0.01 && progressB < 0.98) {
+            playClip('B');
+          } else if (!heardA) {
+            playClip('A');
+          } else if (!heardB) {
+            playClip('B');
+          } else {
+            playClip('A');
+          }
+        }
+      } else if (e.key === 'r' || e.key === 'R') {
+        if (phase === 'listen' || phase === 'revealed') {
+          e.preventDefault();
+          playClip('A', clips[0], true, 0);
+        }
+      } else if (e.key === 'Enter') {
+        if (phase === 'revealed') {
+          e.preventDefault();
+          startRound();
+        } else if (phase === 'idle') {
+          e.preventDefault();
+          startRound(customText);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    phase,
+    playingSide,
+    progressA,
+    progressB,
+    heardA,
+    heardB,
+    clips,
+    customText,
+    activeSentence.category,
+    handleVote,
+    playClip,
+    startRound,
+  ]);
+
+  const toggleTag = (tag: string, list: string[], setter: (v: string[]) => void) => {
+    if (list.includes(tag)) {
+      setter(list.filter((item) => item !== tag));
+    } else {
+      setter([...list, tag]);
+    }
+  };
+
+  const handleSubmitFeedback = () => {
+    setFeedbackSent(true);
+    setFeedbackOpen(false);
+    onShowToast(isKm ? 'អរគុណសម្រាប់មតិកែលម្អ!' : 'Feedback saved — thank you!');
+  };
+
+  const bothHeard = heardA && heardB;
+  const inspectedSentence =
+    customMode && phase === 'idle' && customText.trim().length > 0
+      ? extractSentenceInfo(customText, activeSentence)
+      : activeSentence;
+
+  const categoryInfo =
+    CATEGORY_LABELS[inspectedSentence.category] ?? CATEGORY_LABELS.conversational;
+
+  const questionLabel =
+    inspectedSentence.question === 'pron'
+      ? isKm
+        ? 'ផ្នែកវាយតម្លៃ៖ ការបញ្ចេញសំឡេង និងភាពត្រឹមត្រូវនៃពាក្យទាំងអស់'
+        : 'Evaluation focus: Full pronunciation & word accuracy'
+      : inspectedSentence.question === 'style'
+      ? isKm
+        ? 'ផ្នែកវាយតម្លៃ៖ អារម្មណ៍ និងទឹកដមសំឡេងតាមប្រយោគ'
+        : 'Evaluation focus: Emotion & expressive style from sentence'
+      : isKm
+      ? 'ផ្នែកវាយតម្លៃ៖ ភាពធម្មជាតិ និងចង្វាក់នៃការអាន'
+      : 'Evaluation focus: Natural prosody & reading flow';
+
+  return (
+    <div className="space-y-4 sm:space-y-6">
+      {/* Main prompt & controls card */}
+      <div className="card p-4 sm:p-8">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="label truncate">
+              {isKm ? 'ប្រយោគត្រូវអាន' : 'Sentence to read'}
+            </span>
+
+            {/* Prompt language filter */}
+            <div className="inline-flex items-center rounded-md bg-sunk border border-line p-0.5 text-[10px]">
+              {(
+                [
+                  { id: 'all', km: 'ទាំងអស់', en: 'All' },
+                  { id: 'km', km: 'ខ្មែរ', en: 'KM' },
+                  { id: 'en', km: 'EN', en: 'EN' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setPromptLang(opt.id);
+                    const nextSample = pickNextSentence(opt.id);
+                    setActiveSentence(nextSample);
+                    setCustomText(nextSample.text);
+                  }}
+                  className={`px-1.5 py-0.5 rounded font-medium cursor-pointer transition-colors ${
+                    promptLang === opt.id
+                      ? 'bg-surface text-ink'
+                      : 'text-ink-3 hover:text-ink'
+                  }`}
+                >
+                  {isKm ? opt.km : opt.en}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {phase !== 'idle' && !customMode && (
+              <button
+                type="button"
+                onClick={() => {
+                  requestSeqRef.current++;
+                  stopAudio();
+                  clearAutoTimer();
+                  setCustomText(activeSentence.text);
+                  setCustomMode(true);
+                  setPhase('idle');
+                }}
+                className="ctl text-[11px]"
+              >
+                {isKm ? 'កែប្រែ / វាយខ្លួនឯង' : 'Edit / Type your own'}
+              </button>
+            )}
+
+            {phase === 'idle' && (
+              <button
+                type="button"
+                onClick={() => {
+                  const trimmed = customText.trim();
+                  if (trimmed.length > 0 && trimmed.length < 2) {
+                    onShowToast(
+                      isKm
+                        ? 'សូមបញ្ចូលយ៉ាងតិច ២ តួអក្សរ ឬជ្រើសប្រយោគគំរូ'
+                        : 'Enter at least 2 characters or pick a sample sentence'
+                    );
+                    return;
+                  }
+                  startRound(trimmed.length >= 2 ? customText : undefined);
+                }}
+                disabled={phase !== 'idle'}
+                className="ctl ctl-dark"
+              >
+                <svg width="9" height="10" viewBox="0 0 9 10" fill="currentColor">
+                  <path d="M1 1.3a.6.6 0 0 1 .92-.5l6.2 3.7a.6.6 0 0 1 0 1l-6.2 3.7A.6.6 0 0 1 1 8.7V1.3Z" />
+                </svg>
+                {isKm ? 'ចាប់ផ្ដើម' : 'Start'}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                const nextAuto = !autoMode;
+                setAutoMode(nextAuto);
+                if (!nextAuto) clearAutoTimer();
+              }}
+              aria-pressed={autoMode}
+              title={
+                isKm
+                  ? 'ទៅជុំបន្ទាប់ដោយស្វ័យប្រវត្តិក្រោយពេលបោះឆ្នោត'
+                  : 'Advance to the next round automatically after voting'
+              }
+              className={`ctl ${autoMode ? 'ctl-dark' : ''}`}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full transition-colors ${
+                  autoMode ? 'bg-accent' : 'bg-ink-4'
+                }`}
+              />
+              {isKm ? 'ស្វ័យប្រវត្តិ' : 'Auto'}
+            </button>
+          </div>
+        </div>
+
+        {/* Extracted sentence metadata badges (category, style, language, evaluation focus) */}
+        <div className="flex flex-wrap items-center gap-1.5 mb-3 text-[11px]">
+          <span className="px-2 py-0.5 rounded-md bg-sunk border border-line font-medium text-ink-2">
+            {isKm ? categoryInfo.km : categoryInfo.en}
+          </span>
+          {inspectedSentence.style && (
+            <span className="px-2 py-0.5 rounded-md bg-accent-soft text-accent-ink font-mono">
+              {isKm ? 'ទឹកដម៖ ' : 'Style: '}
+              {inspectedSentence.style}
+            </span>
+          )}
+          <span className="px-2 py-0.5 rounded-md bg-sunk border border-line font-mono text-ink-3">
+            {inspectedSentence.lang === 'mix'
+              ? isKm
+                ? 'ខ្មែរ + English'
+                : 'Khmer + English'
+              : inspectedSentence.lang === 'km'
+              ? isKm
+                ? 'ភាសាខ្មែរ'
+                : 'Khmer'
+              : 'English'}
+          </span>
+          <span className="text-ink-3 ml-auto hidden sm:inline">
+            {questionLabel}
+          </span>
+        </div>
+
+        {customMode && phase === 'idle' ? (
+          <div className="space-y-2.5">
+            <textarea
+              value={customText}
+              onChange={(e) => setCustomText(e.target.value.slice(0, 3000))}
+              rows={4}
+              maxLength={3000}
+              placeholder={
+                isKm
+                  ? 'វាយ ឬបិទភ្ជាប់ប្រយោគ ឬកថាខណ្ឌខ្មែរ ឬអង់គ្លេសដើម្បីស្ដាប់សំឡេងទាំងពីរអាន…'
+                  : 'Type or paste a Khmer or English sentence or paragraph to hear two voices read it…'
+              }
+              className="w-full min-h-[120px] max-h-[360px] px-3.5 py-2.5 rounded-lg bg-sunk border border-line text-base sm:text-lg text-ink placeholder:text-ink-4 focus:outline-none focus:border-ink-3 resize-y leading-[1.75]"
+            />
+
+            {/\[[a-zA-Z_-]+\]|<([a-zA-Z_-]+)>[\s\S]*?<\/\1>/.test(customText) && (
+              <div className="text-xs text-ink-2 bg-sunk/60 border border-line rounded-lg px-3 py-2 leading-[1.75] whitespace-pre-line">
+                <span className="text-[10px] font-mono uppercase tracking-wider text-ink-3 block mb-0.5">
+                  {isKm ? 'ការបង្ហាញស្លាកអារម្មណ៍' : 'Expressive tag preview'}
+                </span>
+                <FormattedKhmerText text={customText} />
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] font-mono text-ink-3 tabular-nums">
+                  {customText.length}/3000
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextSample = pickNextSentence();
+                    setActiveSentence(nextSample);
+                    setCustomText(nextSample.text);
+                  }}
+                  className="text-[11px] text-ink-3 hover:text-ink underline underline-offset-2 cursor-pointer"
+                >
+                  {isKm ? 'ប្រយោគគំរូបន្ទាប់ ↻' : 'Next sample sentence ↻'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCustomText(
+                      'សួស្ដី! តើថ្ងៃនេះអ្នកសុខសប្បាយជាទេ? Let us test Khmer and English speech together!'
+                    )
+                  }
+                  className="text-[11px] text-ink-3 hover:text-ink underline underline-offset-2 cursor-pointer"
+                >
+                  {isKm ? 'សាកល្បងខ្មែរ + EN' : 'Try Khmer + EN'}
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {customText.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setCustomText('')}
+                    className="ctl text-[11px]"
+                  >
+                    {isKm ? 'សម្អាត' : 'Clear'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const trimmed = customText.trim();
+                    startRound(trimmed.length >= 2 ? customText : undefined);
+                  }}
+                  className="ctl ctl-dark font-medium px-3.5 py-1.5"
+                >
+                  <svg
+                    width="12"
+                    height="12"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                  >
+                    <path d="M2.5 6.5v3M5.5 4v8M8.5 2.5v11M11.5 4.5v7M14.5 6.5v3" />
+                  </svg>
+                  {isKm ? 'បង្កើតសំឡេង AI' : 'Generate AI Voices'}
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <p
+              className={`text-ink font-normal leading-[1.75] tracking-[-0.005em] whitespace-pre-line ${
+                phase !== 'idle' && activeSentence.text.length > 220
+                  ? 'text-base sm:text-lg'
+                  : 'text-lg sm:text-2xl'
+              }`}
+            >
+              {phase === 'idle' ? (
+                <span className="text-ink-3">
+                  {isKm
+                    ? 'ចុច ចាប់ផ្ដើម ដើម្បីស្ដាប់សំឡេងពីរអានប្រយោគខ្មែរ ឬអង់គ្លេស។'
+                    : 'Press Start to hear two voices read a Khmer or English sentence.'}
+                </span>
+              ) : (
+                <FormattedKhmerText text={activeSentence.text} />
+              )}
+            </p>
+            {phase === 'generating' && (
+              <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-accent-soft text-accent-ink text-xs font-medium">
+                <span className="w-2 h-2 rounded-full bg-accent animate-ping" />
+                <span>
+                  {isKm
+                    ? 'កំពុងបង្កើតសំឡេង AI ទាំងពីរ (Voice A & Voice B)…'
+                    : 'Generating AI voices (Voice A & Voice B)…'}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {synthError && (
+          <div className="mt-3 px-3 py-2 rounded-lg bg-sunk border border-line text-xs text-ink-2 flex items-center justify-between gap-2">
+            <span>{synthError}</span>
+            <button
+              type="button"
+              onClick={() => startRound(customMode ? customText : undefined)}
+              className="ctl text-[11px] shrink-0"
+            >
+              {isKm ? 'សាកល្បងម្ដងទៀត' : 'Retry'}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Revealed result banner */}
+      {phase === 'revealed' && choice && (
+        <div className="view-in space-y-2.5">
+          <div className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-surface border border-line">
+            <div className="text-sm text-ink-2 min-w-0 truncate">
+              {choice === 'tie' ? (
+                <span>
+                  {isKm ? 'ស្មើគ្នា រវាង ' : 'Tie between '}
+                  <span className="font-semibold text-ink">{pair[0].name}</span>
+                  {isKm ? ' និង ' : ' and '}
+                  <span className="font-semibold text-ink">{pair[1].name}</span>
+                </span>
+              ) : (
+                <span>
+                  {isKm ? 'អ្នកបានជ្រើស ' : 'You picked '}
+                  <span className="font-semibold text-ink">
+                    {choice === 'A' ? pair[0].name : pair[1].name}
+                  </span>
+                  <span className="text-ink-3">
+                    {isKm ? ' លើ ' : ' over '}
+                    {choice === 'A' ? pair[1].name : pair[0].name}
+                  </span>
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {!feedbackOpen && !feedbackSent && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearAutoTimer();
+                    setFeedbackOpen(true);
+                  }}
+                  className="ctl text-xs text-ink-2 hover:text-ink"
+                >
+                  {isKm ? 'ហេតុអ្វី?' : 'Why?'}
+                </button>
+              )}
+              {feedbackSent && (
+                <span className="text-xs text-accent-ink font-medium px-2">
+                  {isKm ? 'បានរក្សាទុក ✓' : 'Saved ✓'}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => startRound()}
+                className="relative overflow-hidden ctl ctl-dark"
+              >
+                {autoMode && (
+                  <span
+                    className="auto-fill absolute inset-y-0 left-0 bg-accent/30 pointer-events-none"
+                    style={{ animationDuration: '2800ms' }}
+                  />
+                )}
+                <span className="relative z-10 flex items-center gap-1.5">
+                  {isKm ? 'បន្ទាប់' : 'Next'}
+                  <span className="text-[11px] opacity-75">→</span>
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {/* Expandable post-vote feedback panel */}
+          {feedbackOpen && (
+            <div className="card p-4 sm:p-5 space-y-4 view-in">
+              {choice !== 'tie' && (
+                <div>
+                  <div className="text-xs text-ink-2 mb-2">
+                    {isKm ? 'អ្វីដែលធ្វើឱ្យ ' : 'What made '}
+                    <span className="font-medium text-ink">
+                      {choice === 'A' ? pair[0].name : pair[1].name}
+                    </span>
+                    {isKm ? ' ល្អជាង?' : ' better?'}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {POSITIVE_REASONS.map((r) => {
+                      const active = positiveTags.includes(r.id);
+                      return (
+                        <button
+                          key={r.id}
+                          type="button"
+                          onClick={() =>
+                            toggleTag(r.id, positiveTags, setPositiveTags)
+                          }
+                          aria-pressed={active}
+                          className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-accent-soft text-accent-ink border-accent/40'
+                              : 'bg-sunk text-ink-2 border-line hover:text-ink hover:border-ink-4'
+                          }`}
+                        >
+                          {isKm ? r.km : r.en}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <div className="text-xs text-ink-2 mb-2">
+                  {choice === 'tie' ? (
+                    <span>
+                      {isKm
+                        ? 'មានបញ្ហាអ្វីជាមួយសំឡេងទាំងពីរទេ?'
+                        : 'Anything off with either voice?'}
+                    </span>
+                  ) : (
+                    <span>
+                      {isKm ? 'មានបញ្ហាអ្វីជាមួយ ' : 'Any issues with '}
+                      <span className="font-medium text-ink">
+                        {choice === 'A' ? pair[1].name : pair[0].name}
+                      </span>
+                      ?
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {ISSUE_REASONS.map((r) => {
+                    const active = issueTags.includes(r.id);
+                    return (
+                      <button
+                        key={r.id}
+                        type="button"
+                        onClick={() => toggleTag(r.id, issueTags, setIssueTags)}
+                        aria-pressed={active}
+                        className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-ink text-surface border-ink'
+                            : 'bg-sunk text-ink-2 border-line hover:text-ink hover:border-ink-4'
+                        }`}
+                      >
+                        {isKm ? r.km : r.en}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                <input
+                  type="text"
+                  value={feedbackNote}
+                  onChange={(e) => setFeedbackNote(e.target.value.slice(0, 500))}
+                  maxLength={500}
+                  placeholder={
+                    isKm
+                      ? 'កំណត់ចំណាំខ្លី (ឧ. ពាក្យមួយណាអានខុស)…'
+                      : 'Optional note (e.g. which word sounded wrong)…'
+                  }
+                  className="flex-1 px-3 py-1.5 rounded-lg bg-sunk border border-line text-xs text-ink placeholder:text-ink-4 focus:outline-none focus:border-ink-3"
+                />
+                <div className="flex items-center justify-end gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setFeedbackOpen(false)}
+                    className="ctl text-xs"
+                  >
+                    {isKm ? 'បោះបង់' : 'Cancel'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      positiveTags.length === 0 &&
+                      issueTags.length === 0 &&
+                      !feedbackNote.trim()
+                    }
+                    onClick={handleSubmitFeedback}
+                    className="ctl ctl-dark text-xs disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    {isKm ? 'ផ្ញើ' : 'Send'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Dual Voice A / Voice B cards */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4">
+        {(['A', 'B'] as const).map((side, idx) => {
+          const model = pair[idx];
+          const clip = clips[idx];
+          const isWinner = phase === 'revealed' && choice === side;
+          const isLoser =
+            phase === 'revealed' && choice !== null && choice !== 'tie' && choice !== side;
+          const isTie = phase === 'revealed' && choice === 'tie';
+          const delta = eloDelta[idx];
+          const isPlaying = playingSide === side;
+          const progress = side === 'A' ? progressA : progressB;
+          const heard = side === 'A' ? heardA : heardB;
+
+          return (
+            <div
+              key={side}
+              className={`card p-4 sm:p-6 transition-all duration-200 ${
+                isWinner
+                  ? 'ring-2 ring-accent border-accent/60'
+                  : isTie
+                  ? 'ring-1 ring-ink-3'
+                  : isLoser
+                  ? 'opacity-70'
+                  : ''
+              }`}
+            >
+              {/* Card top row: Voice badge + status/provider */}
+              <div className="flex items-center justify-between mb-4">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  {phase === 'revealed' ? (
+                    <div className="w-7 h-7 rounded-full bg-sunk border border-line flex items-center justify-center shrink-0">
+                      <VoiceLogo model={model} size={18} />
+                    </div>
+                  ) : (
+                    <span
+                      className={`w-7 h-7 rounded-full flex items-center justify-center font-mono text-xs font-semibold shrink-0 transition-colors ${
+                        isPlaying
+                          ? 'bg-accent text-on-accent'
+                          : heard
+                          ? 'bg-ink text-surface'
+                          : 'bg-sunk text-ink-2 border border-line'
+                      }`}
+                    >
+                      {side}
+                    </span>
+                  )}
+
+                  <div className="min-w-0">
+                    <div className="font-medium text-sm text-ink truncate">
+                      {phase === 'revealed'
+                        ? model.name
+                        : isKm
+                        ? `សំឡេង ${side}`
+                        : `Voice ${side}`}
+                    </div>
+                    {phase === 'revealed' && (
+                      <div className="text-xs text-ink-3 flex items-center gap-1.5 font-mono tabular-nums">
+                        <span>{model.provider}</span>
+                        <span>·</span>
+                        <span>{model.elo + delta}</span>
+                        <span
+                          className={
+                            delta >= 0 ? 'text-accent-ink font-medium' : 'text-ink-3'
+                          }
+                        >
+                          ({delta >= 0 ? `+${delta}` : delta})
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {phase === 'revealed' && isWinner && (
+                  <span className="tag bg-accent-soft text-accent-ink border border-accent/25">
+                    {isKm ? 'ជម្រើសរបស់អ្នក' : 'Your pick'}
+                  </span>
+                )}
+                {phase === 'revealed' && isTie && (
+                  <span className="tag bg-sunk text-ink-2 border border-line">
+                    {isKm ? 'ស្មើគ្នា' : 'Tie'}
+                  </span>
+                )}
+                {phase !== 'revealed' && clip && (
+                  <span className="text-xs font-mono text-ink-3 tabular-nums">
+                    {heard ? '✓ ' : ''}
+                    {clip.duration.toFixed(1)}s
+                  </span>
+                )}
+              </div>
+
+              {/* Waveform area */}
+              <div className="py-1 mb-4">
+                {phase === 'generating' ? (
+                  <div className="h-9 flex items-center">
+                    <div className="w-full h-7 rounded-lg shimmer" />
+                  </div>
+                ) : (
+                  <WaveformPlayer
+                    clip={clip}
+                    canSynthesizeOnPlay={phase === 'idle'}
+                    isPlaying={isPlaying}
+                    progress={progress}
+                    nudgePlay={nudgeSide === side}
+                    onTogglePlay={() => {
+                      if (!clip && phase === 'idle') {
+                        const trimmed = customText.trim();
+                        void startRound(trimmed.length >= 2 ? customText : undefined);
+                        return;
+                      }
+                      playClip(side);
+                    }}
+                    onSeek={(frac) => {
+                      if (!clip) return;
+                      if (side === 'A') setProgressA(frac);
+                      else setProgressB(frac);
+                      if (isPlaying) {
+                        voiceSynth.seek(frac, clip);
+                      } else {
+                        playClip(side, clip, false, frac);
+                      }
+                    }}
+                    lang={lang}
+                  />
+                )}
+              </div>
+
+              {/* Pick button */}
+              <button
+                type="button"
+                disabled={phase !== 'listen'}
+                onClick={() => handleVote(side)}
+                className={`w-full py-2.5 px-4 rounded-lg text-sm font-medium transition-all flex items-center justify-center gap-2 ${
+                  phase === 'revealed'
+                    ? isWinner
+                      ? 'bg-accent text-on-accent font-semibold'
+                      : 'bg-sunk text-ink-3 cursor-default'
+                    : phase === 'listen' && bothHeard
+                    ? 'bg-ink text-surface hover:opacity-90 active:scale-[0.99] cursor-pointer'
+                    : phase === 'listen'
+                    ? 'bg-sunk text-ink-2 hover:text-ink border border-line cursor-pointer'
+                    : 'bg-sunk text-ink-4 cursor-not-allowed'
+                }`}
+              >
+                <span>
+                  {phase === 'revealed'
+                    ? isWinner
+                      ? isKm
+                        ? 'បានជ្រើសរើស'
+                        : 'Picked'
+                      : isTie
+                      ? isKm
+                        ? 'ស្មើគ្នា'
+                        : 'Tied'
+                      : '—'
+                    : phase === 'listen' && !bothHeard
+                    ? isKm
+                      ? 'ស្ដាប់ទាំងពីរសិន'
+                      : 'Listen to both first'
+                    : isKm
+                    ? 'ជ្រើសមួយនេះ'
+                    : 'Pick this one'}
+                </span>
+                {phase === 'listen' && bothHeard && (
+                  <kbd className="hidden sm:inline-block font-mono text-[11px] opacity-65">
+                    {side === 'A' ? '←' : '→'}
+                  </kbd>
+                )}
+              </button>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Expressive round tie button */}
+      {phase === 'listen' && activeSentence.category === 'expressive' && (
+        <div className="flex justify-center">
+          <button
+            type="button"
+            disabled={!bothHeard}
+            onClick={() => handleVote('tie')}
+            className="ctl text-xs disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            <span>{isKm ? 'ស្ដាប់ទៅដូចគ្នា' : 'Both sound the same'}</span>
+            {bothHeard && (
+              <kbd className="hidden sm:inline-block font-mono text-[10px] text-ink-3 ml-1">
+                T
+              </kbd>
+            )}
+          </button>
+        </div>
+      )}
+
+      {/* Desktop keyboard shortcut footer bar */}
+      <div className="hidden sm:flex items-center justify-center gap-5 text-[11px] text-ink-3 pt-1">
+        <span>
+          <kbd className="font-mono text-ink-2">←</kbd>{' '}
+          <kbd className="font-mono text-ink-2">→</kbd>{' '}
+          {isKm ? 'ជ្រើសរើស' : 'pick'}
+        </span>
+        {activeSentence.category === 'expressive' && (
+          <span>
+            <kbd className="font-mono text-ink-2">T</kbd>{' '}
+            {isKm ? 'ដូចគ្នា' : 'same'}
+          </span>
+        )}
+        <span>
+          <kbd className="font-mono text-ink-2">Space</kbd>{' '}
+          {isKm ? 'ចាក់ / ផ្អាក' : 'play / pause'}
+        </span>
+        <span>
+          <kbd className="font-mono text-ink-2">R</kbd>{' '}
+          {isKm ? 'ចាក់ឡើងវិញ' : 'replay'}
+        </span>
+        <span>
+          <kbd className="font-mono text-ink-2">Enter</kbd>{' '}
+          {isKm ? 'បន្ទាប់' : 'next'}
+        </span>
+      </div>
+    </div>
+  );
+};
