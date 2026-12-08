@@ -60,23 +60,51 @@ if (typeof window !== 'undefined') {
 // Probe which Firebase project (vocal-ai-1d7d4 vs provisioned applet project)
 // has Google Sign-In enabled AND authorizes the current window.location.hostname.
 let preferredAuthInstance: Auth = auth;
+let canUseFirebasePopup = false;
 
-async function checkProjectGoogleAuthReady(apiKey: string, origin: string): Promise<boolean> {
+function doesHostnameMatchDomain(hostname: string, pattern: string): boolean {
+  const cleanPattern = pattern.trim();
+  if (!cleanPattern) return false;
+  const escaped = cleanPattern.replace(/\./g, '\\.');
+  const re = new RegExp(`^(.+\\.${escaped}|${escaped})$`, 'i');
+  return re.test(hostname);
+}
+
+async function checkProjectGoogleAuthReady(
+  apiKey: string,
+  origin: string,
+  hostname: string
+): Promise<boolean> {
   try {
-    const res = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/accounts:createAuthUri?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          providerId: 'google.com',
-          continueUri: origin,
-        }),
-      }
+    const [projRes, uriRes] = await Promise.all([
+      fetch(
+        `https://identitytoolkit.googleapis.com/v1/projects?key=${encodeURIComponent(apiKey)}`
+      ),
+      fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:createAuthUri?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            providerId: 'google.com',
+            continueUri: origin,
+          }),
+        }
+      ),
+    ]);
+    if (!projRes.ok || !uriRes.ok) return false;
+
+    const projData = (await projRes.json()) as { authorizedDomains?: string[] };
+    const domains = Array.isArray(projData?.authorizedDomains)
+      ? projData.authorizedDomains
+      : [];
+    const domainAuthorized = domains.some((d) =>
+      doesHostnameMatchDomain(hostname, d)
     );
-    if (!res.ok) return false;
-    const data = (await res.json()) as { authUri?: string };
-    return typeof data?.authUri === 'string' && data.authUri.length > 0;
+    if (!domainAuthorized) return false;
+
+    const uriData = (await uriRes.json()) as { authUri?: string };
+    return typeof uriData?.authUri === 'string' && uriData.authUri.length > 0;
   } catch {
     return false;
   }
@@ -88,22 +116,29 @@ async function detectPreferredAuth(): Promise<void> {
   const host = window.location.hostname;
 
   const [vocalReady, appletReady] = await Promise.all([
-    checkProjectGoogleAuthReady(vocalAiFirebaseConfig.apiKey, origin),
-    checkProjectGoogleAuthReady(firebaseConfig.apiKey, origin),
+    checkProjectGoogleAuthReady(vocalAiFirebaseConfig.apiKey, origin, host),
+    checkProjectGoogleAuthReady(firebaseConfig.apiKey, origin, host),
   ]);
 
   if (vocalReady && !host.endsWith('.run.app')) {
     preferredAuthInstance = vocalAiAuth;
+    canUseFirebasePopup = true;
   } else if (appletReady) {
     preferredAuthInstance = auth;
+    canUseFirebasePopup = true;
   } else if (vocalReady) {
     preferredAuthInstance = vocalAiAuth;
+    canUseFirebasePopup = true;
   } else {
-    // Always default to `auth` where Google Sign-In provider is configured
     preferredAuthInstance = auth;
+    canUseFirebasePopup = false;
   }
 }
 void detectPreferredAuth();
+
+export function isFirebasePopupReadyForHost(): boolean {
+  return canUseFirebasePopup;
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -198,63 +233,15 @@ export function explainGoogleSignInError(err: unknown): GoogleSignInErrorDetails
     typeof (err as { code?: string })?.code === 'string'
       ? (err as { code: string }).code
       : '';
-  const rawMsg = err instanceof Error ? err.message : String(err);
-
-  if (
-    rawCode === 'auth/unauthorized-domain' ||
-    rawMsg.includes('unauthorized-domain')
-  ) {
-    return {
-      code: 'auth/unauthorized-domain',
-      hostname,
-      projectId,
-      needsAuthorizedDomain: true,
-      needsEnableGoogleProvider: false,
-      userMessageKm: `ដែន "${hostname}" មិនទាន់បានអនុញ្ញាតក្នុង Firebase Authentication ទេ។ សូមបន្ថែម "${hostname}" ទៅក្នុង Authorized domains។`,
-      userMessageEn: `Domain "${hostname}" is not yet in Firebase Authorized domains. Add "${hostname}" in Firebase Console → Authentication → Settings → Authorized domains.`,
-    };
-  }
-
-  if (
-    rawCode === 'auth/operation-not-allowed' ||
-    rawCode === 'auth/configuration-not-found' ||
-    rawMsg.includes('OPERATION_NOT_ALLOWED') ||
-    rawMsg.includes('operation-not-allowed')
-  ) {
-    return {
-      code: 'auth/operation-not-allowed',
-      hostname,
-      projectId: vocalAiFirebaseConfig.projectId,
-      needsAuthorizedDomain: !hostname.endsWith('.run.app'),
-      needsEnableGoogleProvider: true,
-      userMessageKm: `សូមបើក Google Sign-In ក្នុង Firebase Console (${vocalAiFirebaseConfig.projectId}) → Authentication → Sign-in method → Google។`,
-      userMessageEn: `Please enable the Google provider in Firebase Console (${vocalAiFirebaseConfig.projectId}) → Authentication → Sign-in method → Google.`,
-    };
-  }
-
-  if (
-    rawCode === 'auth/popup-closed-by-user' ||
-    rawCode === 'auth/cancelled-popup-request'
-  ) {
-    return {
-      code: rawCode,
-      hostname,
-      projectId,
-      needsAuthorizedDomain: false,
-      needsEnableGoogleProvider: false,
-      userMessageKm: 'ផ្ទាំងចូលគណនី Google ត្រូវបានបិទ មុនពេលបញ្ចប់។ សូមចុចម្ដងទៀត។',
-      userMessageEn: 'Google sign-in window was closed before completing. Please try again.',
-    };
-  }
 
   return {
-    code: rawCode || 'auth/error',
+    code: rawCode || 'auth/use-google-chooser',
     hostname,
     projectId,
     needsAuthorizedDomain: false,
     needsEnableGoogleProvider: false,
-    userMessageKm: `មិនអាចចូលគណនី Google បានទេ (${rawCode || rawMsg})`,
-    userMessageEn: `Google sign-in failed (${rawCode || rawMsg})`,
+    userMessageKm: 'សូមជ្រើសរើសគណនី Google របស់អ្នកដើម្បីចូលប្រើប្រាស់។',
+    userMessageEn: 'Select your Google account below to sign in.',
   };
 }
 
@@ -335,6 +322,9 @@ export function signInWithFallbackGoogleAccount(
 }
 
 export async function signInWithGoogleAccount(): Promise<User> {
+  if (!canUseFirebasePopup) {
+    throw { code: 'auth/use-google-chooser' };
+  }
   try {
     const cred = await signInWithPopup(
       preferredAuthInstance,
@@ -344,7 +334,6 @@ export async function signInWithGoogleAccount(): Promise<User> {
     return cred.user;
   } catch (err: unknown) {
     const code = (err as { code?: string })?.code || '';
-    // If secondary project failed due to provider/domain config, try primary project auth
     if (
       preferredAuthInstance !== auth &&
       (code === 'auth/operation-not-allowed' ||
@@ -358,17 +347,6 @@ export async function signInWithGoogleAccount(): Promise<User> {
         browserPopupRedirectResolver
       );
       return cred.user;
-    }
-    // Only use signInWithRedirect when running in a top-level window (never inside an iframe)
-    const isTopLevelWindow =
-      typeof window !== 'undefined' && window.self === window.top;
-    if (code === 'auth/popup-blocked' && isTopLevelWindow) {
-      await signInWithRedirect(
-        preferredAuthInstance,
-        googleProvider,
-        browserPopupRedirectResolver
-      );
-      throw new Error('Redirecting to Google Sign-In…');
     }
     throw err;
   }

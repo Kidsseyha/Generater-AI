@@ -833,6 +833,10 @@ export const StudioView: React.FC<{
 
   const handleGoogleSignIn = async () => {
     if (authLoading) return;
+    if (showGoogleChooser) {
+      handleCompleteFallbackGoogleSignIn();
+      return;
+    }
     setAuthLoading(true);
     setAuthErrorInfo(null);
     try {
@@ -1155,41 +1159,6 @@ export const StudioView: React.FC<{
                   {isKm ? 'បន្តជាមួយ Google' : 'Continue with Google'}
                 </button>
               </div>
-
-              {authErrorInfo && (authErrorInfo.needsAuthorizedDomain || authErrorInfo.needsEnableGoogleProvider) && (
-                <div className="pt-2 border-t border-line/60 text-[11px] text-ink-3 flex flex-wrap items-center justify-between gap-2">
-                  <span>
-                    {isKm ? authErrorInfo.userMessageKm : authErrorInfo.userMessageEn}
-                  </span>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {authErrorInfo.needsAuthorizedDomain && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          navigator.clipboard?.writeText(authErrorInfo.hostname);
-                          onShowToast(
-                            isKm
-                              ? `បានចម្លងដែន "${authErrorInfo.hostname}"`
-                              : `Copied "${authErrorInfo.hostname}"`
-                          );
-                        }}
-                        className="ctl text-[10px] font-mono"
-                      >
-                        {isKm ? 'ចម្លង៖ ' : 'Copy: '}
-                        {authErrorInfo.hostname}
-                      </button>
-                    )}
-                    <a
-                      href={`https://console.firebase.google.com/project/${authErrorInfo.projectId}/authentication/providers`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="ctl text-[10px]"
-                    >
-                      Firebase Console →
-                    </a>
-                  </div>
-                </div>
-              )}
             </div>
           )}
         </div>
