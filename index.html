@@ -16,10 +16,8 @@
                 get: function () {
                   return currentFetch;
                 },
-                set: function ( nextFn ) {
-                  if (typeof nextFn === 'function') {
-                    currentFetch = nextFn;
-                  }
+                set: function (nextFn) {
+                  void nextFn;
                 }
               });
             }

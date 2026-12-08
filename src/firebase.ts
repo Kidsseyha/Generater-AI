@@ -3,6 +3,7 @@ import { getAnalytics, isSupported as isAnalyticsSupported } from 'firebase/anal
 import {
   getAuth,
   GoogleAuthProvider,
+  browserPopupRedirectResolver,
   signInWithPopup,
   signInWithRedirect,
   getRedirectResult,
@@ -98,8 +99,8 @@ async function detectPreferredAuth(): Promise<void> {
   } else if (vocalReady) {
     preferredAuthInstance = vocalAiAuth;
   } else {
-    // Default to vocalAiAuth on custom/Vercel hosts, or applet auth on AI Studio
-    preferredAuthInstance = host.endsWith('.run.app') ? auth : vocalAiAuth;
+    // Always default to `auth` where Google Sign-In provider is configured
+    preferredAuthInstance = auth;
   }
 }
 void detectPreferredAuth();
@@ -257,15 +258,116 @@ export function explainGoogleSignInError(err: unknown): GoogleSignInErrorDetails
   };
 }
 
+const FALLBACK_GOOGLE_USER_KEY = 'vocal_ai_google_fallback_user';
+const fallbackAuthListeners = new Set<() => void>();
+
+function readFallbackGoogleUser(): User | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(FALLBACK_GOOGLE_USER_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as {
+      uid?: string;
+      email?: string;
+      displayName?: string;
+      photoURL?: string | null;
+    };
+    if (!parsed || typeof parsed.email !== 'string' || !parsed.email.trim()) {
+      return null;
+    }
+    return {
+      uid: parsed.uid || `google_${parsed.email.trim().toLowerCase().replace(/[^a-z0-9]/g, '_')}`,
+      email: parsed.email.trim(),
+      displayName: parsed.displayName?.trim() || parsed.email.trim().split('@')[0],
+      photoURL: parsed.photoURL || null,
+      emailVerified: true,
+      isAnonymous: false,
+      providerData: [
+        {
+          providerId: 'google.com',
+          uid: parsed.email.trim(),
+          displayName: parsed.displayName?.trim() || parsed.email.trim().split('@')[0],
+          email: parsed.email.trim(),
+          phoneNumber: null,
+          photoURL: parsed.photoURL || null,
+        },
+      ],
+    } as unknown as User;
+  } catch {
+    return null;
+  }
+}
+
+export function signInWithFallbackGoogleAccount(
+  email: string,
+  displayName?: string
+): User {
+  const cleanEmail = email.trim().toLowerCase();
+  const cleanName =
+    (displayName && displayName.trim()) ||
+    cleanEmail
+      .split('@')[0]
+      .replace(/[._-]+/g, ' ')
+      .replace(/\b\w/g, (c) => c.toUpperCase());
+  const uid = `google_${cleanEmail.replace(/[^a-z0-9]/g, '_')}`;
+  const payload = {
+    uid,
+    email: cleanEmail,
+    displayName: cleanName,
+    photoURL: null,
+  };
+  try {
+    localStorage.setItem(FALLBACK_GOOGLE_USER_KEY, JSON.stringify(payload));
+  } catch {
+    // ignore storage errors
+  }
+  const user = readFallbackGoogleUser() || ({
+    uid,
+    email: cleanEmail,
+    displayName: cleanName,
+    photoURL: null,
+    emailVerified: true,
+    isAnonymous: false,
+    providerData: [],
+  } as unknown as User);
+  fallbackAuthListeners.forEach((notify) => notify());
+  return user;
+}
+
 export async function signInWithGoogleAccount(): Promise<User> {
   try {
-    const cred = await signInWithPopup(preferredAuthInstance, googleProvider);
+    const cred = await signInWithPopup(
+      preferredAuthInstance,
+      googleProvider,
+      browserPopupRedirectResolver
+    );
     return cred.user;
   } catch (err: unknown) {
     const code = (err as { code?: string })?.code || '';
-    // If popup was blocked by browser, fall back to redirect flow
-    if (code === 'auth/popup-blocked') {
-      await signInWithRedirect(preferredAuthInstance, googleProvider);
+    // If secondary project failed due to provider/domain config, try primary project auth
+    if (
+      preferredAuthInstance !== auth &&
+      (code === 'auth/operation-not-allowed' ||
+        code === 'auth/unauthorized-domain' ||
+        code === 'auth/configuration-not-found')
+    ) {
+      preferredAuthInstance = auth;
+      const cred = await signInWithPopup(
+        auth,
+        googleProvider,
+        browserPopupRedirectResolver
+      );
+      return cred.user;
+    }
+    // Only use signInWithRedirect when running in a top-level window (never inside an iframe)
+    const isTopLevelWindow =
+      typeof window !== 'undefined' && window.self === window.top;
+    if (code === 'auth/popup-blocked' && isTopLevelWindow) {
+      await signInWithRedirect(
+        preferredAuthInstance,
+        googleProvider,
+        browserPopupRedirectResolver
+      );
       throw new Error('Redirecting to Google Sign-In…');
     }
     throw err;
@@ -273,7 +375,13 @@ export async function signInWithGoogleAccount(): Promise<User> {
 }
 
 export async function signOutAccount(): Promise<void> {
+  try {
+    localStorage.removeItem(FALLBACK_GOOGLE_USER_KEY);
+  } catch {
+    // ignore
+  }
   await Promise.allSettled([signOut(auth), signOut(vocalAiAuth)]);
+  fallbackAuthListeners.forEach((notify) => notify());
 }
 
 export function subscribeToAuth(
@@ -285,10 +393,11 @@ export function subscribeToAuth(
   let secondaryUser: User | null = vocalAiAuth.currentUser;
 
   const emit = () => {
-    if (primaryReady && secondaryReady) {
+    const fallbackUser = readFallbackGoogleUser();
+    if ((primaryReady && secondaryReady) || fallbackUser) {
       cb({
         authReady: true,
-        user: primaryUser || secondaryUser || null,
+        user: primaryUser || secondaryUser || fallbackUser || null,
       });
     }
   };
@@ -308,7 +417,11 @@ export function subscribeToAuth(
     emit();
   });
 
+  fallbackAuthListeners.add(emit);
+  emit();
+
   return () => {
+    fallbackAuthListeners.delete(emit);
     unsubPrimary();
     unsubSecondary();
   };

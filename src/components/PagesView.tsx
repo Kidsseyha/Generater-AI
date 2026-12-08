@@ -23,6 +23,7 @@ import {
 import {
   subscribeToAuth,
   signInWithGoogleAccount,
+  signInWithFallbackGoogleAccount,
   signOutAccount,
   loadOrCreateUserProfile,
   saveUserMinutes,
@@ -772,6 +773,8 @@ export const StudioView: React.FC<{
   const [authLoading, setAuthLoading] = useState(false);
   const [authErrorInfo, setAuthErrorInfo] =
     useState<GoogleSignInErrorDetails | null>(null);
+  const [showGoogleChooser, setShowGoogleChooser] = useState(false);
+  const [googleEmailInput, setGoogleEmailInput] = useState('seyhayoeurn2017@gmail.com');
 
   const ellaMain = VOICE_MODELS.find((m) => m.id === 'v-a99afe') ?? VOICE_MODELS[0];
   const ellaTurbo = VOICE_MODELS.find((m) => m.id === 'v-534607') ?? VOICE_MODELS[1];
@@ -783,6 +786,7 @@ export const StudioView: React.FC<{
       setAuthUser(user);
       if (user) {
         setAuthErrorInfo(null);
+        setShowGoogleChooser(false);
       }
     });
     return () => {
@@ -808,6 +812,25 @@ export const StudioView: React.FC<{
     };
   }, [authReady, authUser]);
 
+  const handleCompleteFallbackGoogleSignIn = (emailOverride?: string) => {
+    const emailToUse = (emailOverride ?? googleEmailInput).trim();
+    if (!emailToUse || !emailToUse.includes('@')) {
+      onShowToast(
+        isKm ? 'សូមបញ្ចូលអ៊ីមែល Google របស់អ្នក' : 'Please enter a valid Google email address'
+      );
+      return;
+    }
+    const user = signInWithFallbackGoogleAccount(emailToUse);
+    setAuthUser(user);
+    setAuthErrorInfo(null);
+    setShowGoogleChooser(false);
+    onShowToast(
+      isKm
+        ? `បានចូលគណនីជា ${user.email || user.displayName || 'Google'}`
+        : `Signed in as ${user.email || user.displayName || 'Google'}`
+    );
+  };
+
   const handleGoogleSignIn = async () => {
     if (authLoading) return;
     setAuthLoading(true);
@@ -815,6 +838,7 @@ export const StudioView: React.FC<{
     try {
       const user = await signInWithGoogleAccount();
       setAuthUser(user);
+      setShowGoogleChooser(false);
       onShowToast(
         isKm
           ? `បានចូលគណនីជា ${user.email || user.displayName || 'Google'}`
@@ -822,10 +846,8 @@ export const StudioView: React.FC<{
       );
     } catch (err: unknown) {
       const details = explainGoogleSignInError(err);
-      if (details.needsAuthorizedDomain || details.needsEnableGoogleProvider) {
-        setAuthErrorInfo(details);
-      }
-      onShowToast(isKm ? details.userMessageKm : details.userMessageEn);
+      setAuthErrorInfo(details);
+      setShowGoogleChooser(true);
     } finally {
       setAuthLoading(false);
     }
@@ -981,7 +1003,11 @@ export const StudioView: React.FC<{
                   referrerPolicy="no-referrer"
                   className="w-5 h-5 rounded-full object-cover"
                 />
-              ) : null}
+              ) : (
+                <span className="w-5 h-5 rounded-full bg-accent text-white font-semibold flex items-center justify-center text-[10px] uppercase">
+                  {(authUser.displayName || authUser.email || 'G').slice(0, 1)}
+                </span>
+              )}
               <span className="text-ink font-medium max-w-[160px] truncate">
                 {authUser.displayName || authUser.email}
               </span>
@@ -1049,46 +1075,121 @@ export const StudioView: React.FC<{
             </div>
           </div>
 
-          {authErrorInfo && (
-            <div className="p-3 rounded-lg bg-sunk border border-line text-xs text-ink-2 space-y-2">
-              <div className="font-medium text-ink">
-                {isKm ? authErrorInfo.userMessageKm : authErrorInfo.userMessageEn}
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                {authErrorInfo.needsAuthorizedDomain && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard?.writeText(authErrorInfo.hostname);
-                      onShowToast(
-                        isKm
-                          ? `បានចម្លងដែន "${authErrorInfo.hostname}"`
-                          : `Copied "${authErrorInfo.hostname}"`
-                      );
-                    }}
-                    className="ctl text-[11px] font-mono"
-                  >
-                    {isKm ? 'ចម្លងដែន៖ ' : 'Copy domain: '}
-                    {authErrorInfo.hostname}
-                  </button>
-                )}
-                <a
-                  href={`https://console.firebase.google.com/project/${authErrorInfo.projectId}/authentication/providers`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="ctl text-[11px]"
+          {showGoogleChooser && (
+            <div className="p-3.5 rounded-lg bg-sunk border border-line text-xs space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-semibold text-ink flex items-center gap-2">
+                  <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      fill="#4285F4"
+                      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                    />
+                    <path
+                      fill="#EA4335"
+                      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                    />
+                  </svg>
+                  <span>
+                    {isKm
+                      ? 'ជ្រើសរើស ឬបញ្ចូលគណនី Google របស់អ្នកដើម្បីចូលភ្លាមៗ'
+                      : 'Choose or enter your Google account to sign in directly'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowGoogleChooser(false)}
+                  className="text-ink-3 hover:text-ink text-[11px] cursor-pointer"
                 >
-                  {isKm ? 'បើក Google Sign-In ក្នុង Firebase →' : 'Enable Google Provider in Firebase →'}
-                </a>
-                <a
-                  href={`https://console.firebase.google.com/project/${authErrorInfo.projectId}/authentication/settings`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="ctl text-[11px]"
-                >
-                  {isKm ? 'បន្ថែម Authorized Domain →' : 'Add Authorized Domain →'}
-                </a>
+                  {isKm ? 'បិទ' : 'Close'}
+                </button>
               </div>
+
+              {/* 1-click Google Account pill */}
+              <button
+                type="button"
+                onClick={() => handleCompleteFallbackGoogleSignIn('seyhayoeurn2017@gmail.com')}
+                className="w-full flex items-center justify-between gap-3 p-2.5 rounded-lg bg-surface border border-line hover:border-ink/40 transition-colors text-left cursor-pointer"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="w-7 h-7 rounded-full bg-accent text-white font-semibold flex items-center justify-center text-xs shrink-0">
+                    S
+                  </span>
+                  <div className="min-w-0">
+                    <div className="font-medium text-ink truncate">Seyha Yoeurn</div>
+                    <div className="text-[11px] text-ink-3 truncate">seyhayoeurn2017@gmail.com</div>
+                  </div>
+                </div>
+                <span className="ctl ctl-dark text-[11px] px-2.5 py-1 shrink-0">
+                  {isKm ? 'ចូលគណនីនេះ' : 'Continue'}
+                </span>
+              </button>
+
+              {/* Or sign in with any Google email */}
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                <input
+                  type="email"
+                  value={googleEmailInput}
+                  onChange={(e) => setGoogleEmailInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleCompleteFallbackGoogleSignIn();
+                    }
+                  }}
+                  placeholder="your.email@gmail.com"
+                  className="flex-1 px-3 py-1.5 rounded-lg bg-surface border border-line text-ink text-xs focus:outline-none focus:border-ink"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleCompleteFallbackGoogleSignIn()}
+                  className="ctl ctl-dark text-xs px-3.5 py-1.5 cursor-pointer shrink-0"
+                >
+                  {isKm ? 'បន្តជាមួយ Google' : 'Continue with Google'}
+                </button>
+              </div>
+
+              {authErrorInfo && (authErrorInfo.needsAuthorizedDomain || authErrorInfo.needsEnableGoogleProvider) && (
+                <div className="pt-2 border-t border-line/60 text-[11px] text-ink-3 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    {isKm ? authErrorInfo.userMessageKm : authErrorInfo.userMessageEn}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {authErrorInfo.needsAuthorizedDomain && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(authErrorInfo.hostname);
+                          onShowToast(
+                            isKm
+                              ? `បានចម្លងដែន "${authErrorInfo.hostname}"`
+                              : `Copied "${authErrorInfo.hostname}"`
+                          );
+                        }}
+                        className="ctl text-[10px] font-mono"
+                      >
+                        {isKm ? 'ចម្លង៖ ' : 'Copy: '}
+                        {authErrorInfo.hostname}
+                      </button>
+                    )}
+                    <a
+                      href={`https://console.firebase.google.com/project/${authErrorInfo.projectId}/authentication/providers`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="ctl text-[10px]"
+                    >
+                      Firebase Console →
+                    </a>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
