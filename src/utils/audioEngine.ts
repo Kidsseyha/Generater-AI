@@ -201,11 +201,11 @@ export async function synthesizeRealVoiceClip(
   });
 
   const payload = await res.json().catch(() => ({}));
-  if (!res.ok) {
+  if (!res.ok || typeof payload?.audioBase64 !== 'string' || !payload.audioBase64) {
     throw new Error(
       typeof payload?.error === 'string'
         ? payload.error
-        : `TTS synthesis failed (HTTP ${res.status})`
+        : `TTS synthesis failed (HTTP ${res.status}). Ensure GEMINI_API_KEY is set in your server environment.`
     );
   }
 
