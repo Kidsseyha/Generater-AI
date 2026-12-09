@@ -31,6 +31,13 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isAdmin() {
+      return isEmailVerified() && (
+        request.auth.token.email == 'seyhayoeurn2017@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'minutesRemaining', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'minutesRemaining', 'createdAt', 'updatedAt'])
@@ -41,6 +48,48 @@ service cloud.firestore {
         && (!data.keys().hasAny(['photoURL']) || (data.photoURL is string && data.photoURL.size() <= 512))
         && (data.minutesRemaining is int || data.minutesRemaining is float)
         && data.minutesRemaining >= 0 && data.minutesRemaining <= 10000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVoice(data, voiceId) {
+      return data.keys().hasAll([
+          'id', 'name', 'language', 'languageKm', 'countryCode', 'gender',
+          'category', 'ageLabel', 'usageCount', 'usageLabel', 'recommended',
+          'isCustom', 'avatarGradient', 'voiceName', 'stylePrompt', 'sampleText',
+          'hasReferenceAudio', 'visibility', 'ownerId', 'createdAtMs',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'language', 'languageKm', 'countryCode', 'gender',
+          'category', 'ageLabel', 'usageCount', 'usageLabel', 'recommended',
+          'isCustom', 'avatarGradient', 'voiceName', 'stylePrompt', 'sampleText',
+          'hasReferenceAudio', 'referenceFileName', 'visibility', 'ownerId',
+          'createdAtMs', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == voiceId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.language is string && data.language.size() >= 1 && data.language.size() <= 40
+        && data.languageKm is string && data.languageKm.size() >= 1 && data.languageKm.size() <= 60
+        && data.countryCode in ['KH', 'VN', 'CN', 'GB', 'US', 'TH', 'JP', 'FR']
+        && data.gender in ['female', 'male']
+        && data.category in ['narration', 'conversational', 'storytelling', 'news', 'commercial']
+        && data.ageLabel is string && data.ageLabel.size() >= 1 && data.ageLabel.size() <= 24
+        && (data.usageCount is int || data.usageCount is float)
+        && data.usageCount >= 0 && data.usageCount <= 100000000
+        && data.usageLabel is string && data.usageLabel.size() >= 1 && data.usageLabel.size() <= 24
+        && data.recommended is bool
+        && data.isCustom is bool
+        && data.avatarGradient is string && data.avatarGradient.size() >= 1 && data.avatarGradient.size() <= 200
+        && data.voiceName in ['Kore', 'Zephyr', 'Puck', 'Charon', 'Fenrir']
+        && data.stylePrompt is string && data.stylePrompt.size() <= 600
+        && data.sampleText is string && data.sampleText.size() <= 600
+        && data.hasReferenceAudio is bool
+        && (!data.keys().hasAny(['referenceFileName']) || (data.referenceFileName is string && data.referenceFileName.size() <= 160))
+        && data.visibility == 'public'
+        && isValidId(data.ownerId)
+        && (data.createdAtMs is int || data.createdAtMs is float) && data.createdAtMs >= 0
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -69,6 +118,54 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'minutesRemaining', 'updatedAt']);
 
       allow delete: if false;
+    }
+
+    // Public non-PII AI voice catalog (/voices/{voiceId})
+    match /voices/{voiceId} {
+      allow get: if isValidId(voiceId) && existing().visibility == 'public';
+      allow list: if resource.data.visibility == 'public';
+
+      allow create: if isEmailVerified()
+        && isValidId(voiceId)
+        && isValidVoice(incoming(), voiceId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().isCustom == true && incoming().ownerId == request.auth.uid) ||
+          (isAdmin() && incoming().ownerId == 'system' && incoming().isCustom == false)
+        );
+
+      allow update: if isEmailVerified()
+        && isValidId(voiceId)
+        && isValidVoice(incoming(), voiceId)
+        && incoming().id == existing().id
+        && incoming().isCustom == existing().isCustom
+        && incoming().ownerId == existing().ownerId
+        && incoming().visibility == existing().visibility
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Verified user increments voice usage count by 1
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['usageCount', 'usageLabel', 'updatedAt'])
+            && incoming().usageCount == existing().usageCount + 1
+          )
+          ||
+          // Action 2: Owner edits custom voice metadata, or admin edits catalog voice metadata
+          (
+            ((existing().isCustom == true && isOwner(existing().ownerId)) || isAdmin())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'language', 'languageKm', 'countryCode', 'gender',
+              'category', 'ageLabel', 'usageCount', 'usageLabel', 'recommended',
+              'avatarGradient', 'voiceName', 'stylePrompt', 'sampleText',
+              'hasReferenceAudio', 'referenceFileName', 'createdAtMs', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isEmailVerified()
+        && isValidId(voiceId)
+        && (isAdmin() || (existing().isCustom == true && isOwner(existing().ownerId)));
     }
   }
 }

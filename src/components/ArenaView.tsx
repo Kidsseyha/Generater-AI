@@ -300,6 +300,57 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
   );
 };
 
+type ScriptGenreType = 'conversational' | 'emotional' | 'news' | 'storytelling';
+
+const SCRIPT_TYPE_PROFILES: Record<
+  ScriptGenreType,
+  {
+    id: ScriptGenreType;
+    labelKm: string;
+    labelEn: string;
+    guidance: string;
+    styleHint: string;
+    category: PromptCategory;
+  }
+> = {
+  conversational: {
+    id: 'conversational',
+    labelKm: 'ការសន្ទនា',
+    labelEn: 'Conversation',
+    guidance:
+      'Write a natural, friendly everyday conversation with spontaneous rhythm and 1 genuine cue like [laughs] or [chuckles].',
+    styleHint: 'natural, relaxed everyday conversational tone',
+    category: 'conversational',
+  },
+  emotional: {
+    id: 'emotional',
+    labelKm: 'មនោសញ្ចេតនា',
+    labelEn: 'Emotional',
+    guidance:
+      'Write a deeply heartfelt, tender, sentimental or romantic spoken passage expressing genuine warmth, gratitude, nostalgia, or longing with a subtle cue like [sighs] or [chuckles].',
+    styleHint: 'deeply heartfelt, tender, sentimental emotional vocal tone',
+    category: 'expressive',
+  },
+  news: {
+    id: 'news',
+    labelKm: 'ព័ត៌មាន',
+    labelEn: 'News',
+    guidance:
+      'Write a credible, factual, up-to-date TV or radio broadcast news bulletin based on real current events. Clear anchor delivery with no casual laughter cues.',
+    styleHint: 'crisp, authoritative broadcast news anchor delivery',
+    category: 'narration',
+  },
+  storytelling: {
+    id: 'storytelling',
+    labelKm: 'និទានរឿង',
+    labelEn: 'Storytelling',
+    guidance:
+      'Write a vivid, atmospheric short story or narrative opening with rich scene setting, engaging characters, and expressive storytelling pacing.',
+    styleHint: 'vivid, expressive storytelling narration with natural pacing',
+    category: 'narration',
+  },
+};
+
 export const ArenaView: React.FC<ArenaViewProps> = ({
   lang,
   onVoteRecorded,
@@ -327,6 +378,10 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
   ]);
   const [synthError, setSynthError] = useState<string | null>(null);
   const [isGeneratingScript, setIsGeneratingScript] = useState<boolean>(false);
+  const [voicesDirty, setVoicesDirty] = useState<boolean>(false);
+  const [scriptType, setScriptType] = useState<ScriptGenreType>('conversational');
+  const [scriptSources, setScriptSources] = useState<{ uri: string; title: string }[]>([]);
+  const scriptTypeSelectRef = useRef<HTMLSelectElement | null>(null);
 
   const [playingSide, setPlayingSide] = useState<'A' | 'B' | null>(null);
   const [progressA, setProgressA] = useState<number>(0);
@@ -527,6 +582,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       stopAudio();
       voiceSynth.unlock();
       setSynthError(null);
+      setVoicesDirty(false);
 
       revokeVoiceClip(clipsRef.current[0]);
       revokeVoiceClip(clipsRef.current[1]);
@@ -668,8 +724,22 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 
   const handleGenerateScript = useCallback(async () => {
     if (isGeneratingScript) return;
+    const rawSelectVal = scriptTypeSelectRef.current?.value;
+    const activeType: ScriptGenreType =
+      rawSelectVal === 'conversational' ||
+      rawSelectVal === 'emotional' ||
+      rawSelectVal === 'news' ||
+      rawSelectVal === 'storytelling'
+        ? rawSelectVal
+        : scriptType;
+    if (activeType !== scriptType) {
+      setScriptType(activeType);
+    }
+    const typeProfile = SCRIPT_TYPE_PROFILES[activeType];
+
     setIsGeneratingScript(true);
     setSynthError(null);
+    setScriptSources([]);
     try {
       const res = await fetch('/api/script', {
         method: 'POST',
@@ -678,6 +748,12 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
           lang: promptLang,
           uiLang: lang,
           currentText: customText,
+          scriptType: activeType,
+          scriptTypeInfo: {
+            labelKm: typeProfile.labelKm,
+            labelEn: typeProfile.labelEn,
+            guidance: typeProfile.guidance,
+          },
         }),
       });
       const payload = await res.json().catch(() => ({}));
@@ -692,18 +768,37 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       }
 
       const nextScript = payload.script.trim();
+      const sources: { uri: string; title: string }[] = Array.isArray(payload?.sources)
+        ? payload.sources.filter(
+            (s: unknown): s is { uri: string; title: string } =>
+              Boolean(
+                s &&
+                  typeof (s as { uri?: unknown }).uri === 'string' &&
+                  typeof (s as { title?: unknown }).title === 'string'
+              )
+          )
+        : [];
+      setScriptSources(sources);
+
       requestSeqRef.current++;
       stopAudio();
       clearAutoTimer();
-      const info = extractSentenceInfo(nextScript);
+      const baseInfo = extractSentenceInfo(nextScript);
+      const info: KhmerSentence = {
+        ...baseInfo,
+        category: typeProfile.category,
+        style: baseInfo.style
+          ? `${baseInfo.style}, ${typeProfile.styleHint}`
+          : typeProfile.styleHint,
+      };
       setCustomText(nextScript);
       setActiveSentence(info);
       setCustomMode(true);
       setPhase('idle');
       onShowToast(
         isKm
-          ? 'បានបង្កើតស្គ្រីបពិតប្រាកដថ្មីរួចរាល់ — ចុច ចាប់ផ្ដើម ដើម្បីស្ដាប់!'
-          : 'Real script generated — click Start to hear voices speak it!'
+          ? `បានបង្កើតស្គ្រីប «${typeProfile.labelKm}» រួចរាល់ — ចុច ចាប់ផ្ដើម ដើម្បីស្ដាប់!`
+          : `${typeProfile.labelEn} script generated — click Start to hear voices speak it!`
       );
     } catch (err: unknown) {
       const message =
@@ -716,10 +811,19 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     } finally {
       setIsGeneratingScript(false);
     }
-  }, [isGeneratingScript, promptLang, lang, customText, stopAudio, isKm, onShowToast]);
+  }, [
+    isGeneratingScript,
+    promptLang,
+    lang,
+    customText,
+    scriptType,
+    stopAudio,
+    isKm,
+    onShowToast,
+  ]);
 
   const handleSelectSideVoice = useCallback(
-    async (side: 'A' | 'B', nextVoiceId: string) => {
+    (side: 'A' | 'B', nextVoiceId: string) => {
       if (side === 'A') {
         setSelectedVoiceAId(nextVoiceId);
       } else {
@@ -732,57 +836,19 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         side === 'A' ? [resolved.model, prev[1]] : [prev[0], resolved.model]
       );
 
-      // If we already have synthesized audio or are in listen/revealed phase, re-synthesize this side immediately
       if (phase === 'listen' || phase === 'revealed') {
         stopAudio();
-        const sentenceText =
-          (customMode ? customText.trim() : activeSentence.text.trim()) ||
-          activeSentence.text;
-        const mergedStyle = [resolved.sysVoice?.stylePrompt, activeSentence.style]
-          .filter(Boolean)
-          .join('. ');
-        try {
-          const newClip = await synthesizeRealVoiceClip(
-            resolved.model.id,
-            sentenceText,
-            side,
-            {
-              voiceName: resolved.sysVoice?.voiceName,
-              style: mergedStyle || activeSentence.style,
-              category: activeSentence.category,
-              lang: activeSentence.lang,
-            }
-          );
-          setClips((prev) => {
-            if (side === 'A') {
-              revokeVoiceClip(prev[0]);
-              return [newClip, prev[1]];
-            } else {
-              revokeVoiceClip(prev[1]);
-              return [prev[0], newClip];
-            }
-          });
-          if (side === 'A') setProgressA(0);
-          else setProgressB(0);
-        } catch (err: unknown) {
-          onShowToast(
-            err instanceof Error
-              ? err.message
-              : 'Failed to synthesize selected voice.'
-          );
+        if (side === 'A') {
+          setProgressA(0);
+          setHeardA(false);
+        } else {
+          setProgressB(0);
+          setHeardB(false);
         }
+        setVoicesDirty(true);
       }
     },
-    [
-      pair,
-      resolveVoiceModelForSide,
-      phase,
-      stopAudio,
-      customMode,
-      customText,
-      activeSentence,
-      onShowToast,
-    ]
+    [pair, resolveVoiceModelForSide, phase, stopAudio]
   );
 
   const handleVote = useCallback(
@@ -994,7 +1060,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
             {phase !== 'idle' && !customMode && (
               <button
                 type="button"
@@ -1037,14 +1103,41 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               </button>
             )}
 
+            <select
+              ref={scriptTypeSelectRef}
+              aria-label={isKm ? 'ប្រភេទស្គ្រីប' : 'Script type'}
+              title={isKm ? 'ជ្រើសរើសប្រភេទស្គ្រីប' : 'Choose script type'}
+              value={scriptType}
+              onChange={(e) => {
+                const nextType = e.target.value as ScriptGenreType;
+                setScriptType(nextType);
+                const profile = SCRIPT_TYPE_PROFILES[nextType];
+                setActiveSentence((prev) => ({
+                  ...prev,
+                  category: profile.category,
+                  style: profile.styleHint,
+                }));
+              }}
+              className="ctl bg-surface text-xs font-medium text-ink pr-6 cursor-pointer"
+            >
+              {(Object.keys(SCRIPT_TYPE_PROFILES) as ScriptGenreType[]).map((key) => {
+                const item = SCRIPT_TYPE_PROFILES[key];
+                return (
+                  <option key={item.id} value={item.id}>
+                    {isKm ? item.labelKm : `${item.labelKm} · ${item.labelEn}`}
+                  </option>
+                );
+              })}
+            </select>
+
             <button
               type="button"
               disabled={isGeneratingScript}
               onClick={() => void handleGenerateScript()}
               title={
                 isKm
-                  ? 'ប្រើ AI បង្កើតស្គ្រីបពិតប្រាកដសម្រាប់និយាយ'
-                  : 'Generate a real spoken script with AI'
+                  ? `ប្រើ AI បង្កើតស្គ្រីបប្រភេទ «${SCRIPT_TYPE_PROFILES[scriptType].labelKm}»`
+                  : `Generate a ${SCRIPT_TYPE_PROFILES[scriptType].labelEn} spoken script with AI`
               }
               className="ctl disabled:opacity-50"
             >
@@ -1075,34 +1168,16 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                   : 'Generate Script'}
               </span>
             </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                const nextAuto = !autoMode;
-                setAutoMode(nextAuto);
-                if (!nextAuto) clearAutoTimer();
-              }}
-              aria-pressed={autoMode}
-              title={
-                isKm
-                  ? 'ទៅជុំបន្ទាប់ដោយស្វ័យប្រវត្តិក្រោយពេលបោះឆ្នោត'
-                  : 'Advance to the next round automatically after voting'
-              }
-              className={`ctl ${autoMode ? 'ctl-dark' : ''}`}
-            >
-              <span
-                className={`w-1.5 h-1.5 rounded-full transition-colors ${
-                  autoMode ? 'bg-accent' : 'bg-ink-4'
-                }`}
-              />
-              {isKm ? 'ស្វ័យប្រវត្តិ' : 'Auto'}
-            </button>
           </div>
         </div>
 
-        {/* Extracted sentence metadata badges (category, style, language, evaluation focus) */}
+        {/* Extracted sentence metadata badges (script type, category, style, language, evaluation focus) */}
         <div className="flex flex-wrap items-center gap-1.5 mb-3 text-[11px]">
+          <span className="px-2 py-0.5 rounded-md bg-sunk border border-line font-medium text-ink">
+            {isKm
+              ? SCRIPT_TYPE_PROFILES[scriptType].labelKm
+              : `${SCRIPT_TYPE_PROFILES[scriptType].labelKm} · ${SCRIPT_TYPE_PROFILES[scriptType].labelEn}`}
+          </span>
           <span className="px-2 py-0.5 rounded-md bg-sunk border border-line font-medium text-ink-2">
             {isKm ? categoryInfo.km : categoryInfo.en}
           </span>
@@ -1234,7 +1309,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 <FormattedKhmerText text={activeSentence.text} />
               )}
             </p>
-            {phase === 'generating' && (
+            {phase === 'generating' ? (
               <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-accent-soft text-accent-ink text-xs font-medium">
                 <span className="w-2 h-2 rounded-full bg-accent animate-ping" />
                 <span>
@@ -1243,7 +1318,75 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                     : 'Generating AI voices (Voice A & Voice B)…'}
                 </span>
               </div>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <span
+                  className={`text-xs ${
+                    voicesDirty ? 'text-accent-ink font-medium' : 'text-ink-3'
+                  }`}
+                >
+                  {voicesDirty
+                    ? isKm
+                      ? `បានប្ដូរសំឡេង (${pair[0].name} / ${pair[1].name}) — ចុចប៊ូតុងដើម្បីបង្កើតម្ដងទៀត`
+                      : `Voices changed (${pair[0].name} / ${pair[1].name}) — click to generate again`
+                    : isKm
+                    ? `សំឡេងបច្ចុប្បន្ន៖ ${pair[0].name} និង ${pair[1].name}`
+                    : `Current voices: ${pair[0].name} & ${pair[1].name}`}
+                </span>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const textToSpeak =
+                      customText.trim().length >= 2
+                        ? customText
+                        : activeSentence.text;
+                    startRound(textToSpeak);
+                  }}
+                  className={`ctl ctl-dark font-medium px-3.5 py-1.5 ${
+                    voicesDirty
+                      ? 'ring-2 ring-accent/60 shadow-sm'
+                      : ''
+                  }`}
+                >
+                  <svg
+                    width="12"
+                    height="12"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                  >
+                    <path d="M2.5 6.5v3M5.5 4v8M8.5 2.5v11M11.5 4.5v7M14.5 6.5v3" />
+                  </svg>
+                  {voicesDirty
+                    ? isKm
+                      ? 'បង្កើតសំឡេង AI ម្ដងទៀត'
+                      : 'Generate AI Voices Again'
+                    : isKm
+                    ? 'បង្កើតសំឡេង AI'
+                    : 'Generate AI Voices'}
+                </button>
+              </div>
             )}
+          </div>
+        )}
+
+        {scriptSources.length > 0 && (
+          <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px] text-ink-3">
+            <span>{isKm ? 'ប្រភពព័ត៌មាន៖' : 'News sources:'}</span>
+            {scriptSources.map((src) => (
+              <a
+                key={src.uri}
+                href={src.uri}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-2 py-0.5 rounded-md bg-sunk border border-line text-ink-2 hover:text-ink truncate max-w-[220px]"
+              >
+                {src.title}
+              </a>
+            ))}
           </div>
         )}
 

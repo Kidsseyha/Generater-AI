@@ -1,10 +1,24 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+
+export type ScriptType =
+  | 'conversational'
+  | 'emotional'
+  | 'news'
+  | 'storytelling';
+
+export interface ScriptTypeInfo {
+  labelKm?: string;
+  labelEn?: string;
+  guidance?: string;
+}
 
 export interface ScriptRequestBody {
   lang?: 'all' | 'km' | 'en';
   uiLang?: 'km' | 'en';
   currentText?: string;
+  scriptType?: ScriptType;
+  scriptTypeInfo?: ScriptTypeInfo;
 }
 
 interface VercelLikeRequest extends IncomingMessage {
@@ -32,16 +46,43 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
-const SCRIPT_THEMES = [
-  'a warm morning coffee shop conversation in Phnom Penh with a genuine happy moment',
-  'an inspiring short documentary narration about Mekong river life at sunset',
-  'an excited announcement sharing good news with a close friend',
-  'a vivid travel story discovering Angkor Wat at dawn',
-  'a cheerful podcast intro welcoming listeners and sharing a funny surprise',
-  'a heartfelt thank-you message filled with warmth and encouragement',
-  'a lively tech & creative lifestyle tip for modern content creators',
-  'a soothing evening storytelling moment about family traditions',
-];
+const SCRIPT_THEMES_BY_TYPE: Record<ScriptType, string[]> = {
+  conversational: [
+    'a warm morning coffee shop chat in Phnom Penh with a genuine happy laugh',
+    'two friends catching up on weekend plans and sharing a funny surprise',
+    'an upbeat creator greeting listeners casually and chatting about daily life',
+    'a lively everyday conversation about discovering a favorite local street food spot',
+  ],
+  emotional: [
+    'a heartfelt, deeply touching message thanking a loved one after a long time apart',
+    'a tender, sentimental reflection watching sunset rain and remembering cherished memories',
+    'an emotional confession of gratitude, warmth, and longing spoken softly from the heart',
+    'a poignant farewell and encouraging promise spoken with genuine feeling',
+  ],
+  news: [
+    'latest today news highlights in Cambodia or ASEAN economy, technology, and community updates',
+    'recent weather, transport, or major public interest news update in Phnom Penh and Cambodia',
+    'latest global and regional technology, clean energy, or education news headline today',
+    'recent cultural, sports, or tourism news development worth broadcasting in a news bulletin',
+  ],
+  storytelling: [
+    'an atmospheric folk-inspired tale opening at dawn beside Angkor Wat',
+    'a vivid short narrative about a fisherman navigating the Mekong river under golden evening skies',
+    'a captivating mystery opening in an old quiet library during a tropical thunderstorm',
+    'a soothing traditional story about courage, kindness, and family heritage across generations',
+  ],
+};
+
+const SCRIPT_INSTRUCTIONS_BY_TYPE: Record<ScriptType, string> = {
+  conversational:
+    'Genre: Natural Conversation (ការសន្ទនា). Sound relaxed, friendly, spontaneous, and relatable like real everyday speech. Include 1 natural expressive cue like [laughs] or [chuckles] where a human speaker genuinely reacts.',
+  emotional:
+    'Genre: Emotional / Sentimental (មនោសញ្ចេតនា). Sound deeply heartfelt, tender, romantic or nostalgic, and sincere. Include 1 subtle emotional cue like [sighs] or [chuckles] where genuine feeling breaks through.',
+  news:
+    'Genre: Broadcast News (ព័ត៌មាន). Act as a professional TV/radio news anchor delivering a real, current news bulletin based on grounded facts. Sound clear, credible, objective, and authoritative. Do NOT include [laughs], slang, or fictional stories.',
+  storytelling:
+    'Genre: Storytelling / Narration (និទានរឿង). Sound vivid, immersive, and captivating like an audiobook narrator setting a rich scene. Optionally include 1 fitting narrative cue like [sighs] or [gasps].',
+};
 
 export async function processScriptRequest(
   body: ScriptRequestBody
@@ -58,11 +99,28 @@ export async function processScriptRequest(
   }
 
   const lang = body?.lang === 'km' || body?.lang === 'en' ? body.lang : 'all';
+  const scriptType: ScriptType =
+    body?.scriptType === 'emotional' ||
+    body?.scriptType === 'news' ||
+    body?.scriptType === 'storytelling' ||
+    body?.scriptType === 'conversational'
+      ? body.scriptType
+      : 'conversational';
   const currentText =
     typeof body?.currentText === 'string' ? body.currentText.trim() : '';
 
-  const theme =
-    SCRIPT_THEMES[Math.floor(Math.random() * SCRIPT_THEMES.length)];
+  const themes = SCRIPT_THEMES_BY_TYPE[scriptType];
+  const theme = themes[Math.floor(Math.random() * themes.length)];
+
+  const clientTypeInfo = body?.scriptTypeInfo;
+  const typeLabel = [clientTypeInfo?.labelKm, clientTypeInfo?.labelEn]
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    .join(' / ');
+  const extraGuidance =
+    typeof clientTypeInfo?.guidance === 'string' &&
+    clientTypeInfo.guidance.trim().length > 0
+      ? clientTypeInfo.guidance.trim()
+      : '';
 
   const languageRequirement =
     lang === 'km'
@@ -75,13 +133,23 @@ export async function processScriptRequest(
     ? `Do NOT repeat or closely paraphrase this previous text: "${currentText.slice(0, 180)}".`
     : '';
 
+  const systemInstruction = [
+    'You are an expert voiceover scriptwriter.',
+    'Always strictly follow the requested script type and genre.',
+    'Write 2 to 3 natural spoken sentences (around 25 to 60 words) ready to be read aloud by a voice actor.',
+    'Output ONLY the spoken script text itself — no quotation marks, no speaker labels, no markdown, no URLs or citations inside the spoken text, and no explanations.',
+  ].join(' ');
+
   const prompt = [
-    'Write one short, realistic spoken voiceover script (2 to 3 natural sentences, about 25 to 60 words) meant to be read aloud by a human voice actor.',
-    `Topic/scene inspiration: ${theme}.`,
+    typeLabel ? `Selected Script Type from user: ${typeLabel}.` : '',
+    SCRIPT_INSTRUCTIONS_BY_TYPE[scriptType],
+    extraGuidance ? `Additional script-type guidance: ${extraGuidance}` : '',
+    `Topic / focus: ${theme}.`,
+    scriptType === 'news'
+      ? 'Use current real-world news information from search results to write an accurate, timely short news report.'
+      : '',
     languageRequirement,
-    'Include 1 natural expressive cue like [laughs], [chuckles], or [sighs] where a real human speaker would genuinely express emotion.',
     avoidRepeatNote,
-    'Output ONLY the spoken script itself. Do not add quotation marks, speaker names, titles, bullet points, or explanations.',
   ]
     .filter(Boolean)
     .join('\n');
@@ -90,15 +158,41 @@ export async function processScriptRequest(
   let lastError: unknown = null;
 
   for (const model of modelsToTry) {
-    try {
-      const response = await ai.models.generateContent({
+    const isGemini4 = model.startsWith('gemini-4');
+    const attemptWithSearch = scriptType === 'news' && isGemini4;
+
+    const runGenerate = async (withSearch: boolean) => {
+      const config: Record<string, unknown> = {
+        systemInstruction,
+        maxOutputTokens: 1024,
+      };
+      if (isGemini4) {
+        config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+      } else {
+        config.temperature = 0.9;
+      }
+      if (withSearch) {
+        config.tools = [{ googleSearch: {} }];
+      }
+
+      return ai.models.generateContent({
         model,
         contents: prompt,
-        config: {
-          temperature: 1.0,
-          maxOutputTokens: 260,
-        },
+        config,
       });
+    };
+
+    try {
+      let response;
+      try {
+        response = await runGenerate(attemptWithSearch);
+      } catch (searchErr) {
+        if (attemptWithSearch) {
+          response = await runGenerate(false);
+        } else {
+          throw searchErr;
+        }
+      }
 
       const raw = (response.text ?? '')
         .trim()
@@ -106,11 +200,27 @@ export async function processScriptRequest(
         .replace(/\*\*|__/g, '')
         .trim();
 
+      const groundingChunks =
+        response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+      const sources = groundingChunks
+        .map((c) => {
+          const web = (c as { web?: { uri?: string; title?: string } })?.web;
+          if (!web?.uri) return null;
+          return {
+            uri: web.uri,
+            title: web.title || web.uri,
+          };
+        })
+        .filter((s): s is { uri: string; title: string } => s !== null)
+        .slice(0, 3);
+
       if (raw.length >= 8) {
         return {
           status: 200,
           payload: {
             script: raw.slice(0, 2800),
+            scriptType,
+            sources,
             model,
           },
         };

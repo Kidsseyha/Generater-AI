@@ -1,4 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
+import { auth } from './firebase';
+import { loadVoicesFromDatabase } from './utils/voiceLibrary';
 import { VocalLogo } from './components/Icons';
 import { ArenaView } from './components/ArenaView';
 import { LeaderboardView } from './components/LeaderboardView';
@@ -11,6 +14,39 @@ import {
 } from './components/PagesView';
 import { VoicesView } from './components/VoicesView';
 import { voiceSynth } from './utils/audioEngine';
+
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || 'Unexpected error' };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="max-w-lg mx-auto my-12 p-6 rounded-2xl bg-surface border border-line text-center space-y-3">
+          <h2 className="text-base font-semibold text-ink">Something went wrong</h2>
+          <p className="text-xs text-ink-3 break-words">{this.state.message}</p>
+          <button
+            type="button"
+            onClick={() => this.setState({ hasError: false, message: '' })}
+            className="ctl ctl-dark text-xs cursor-pointer"
+          >
+            Try again
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 type ViewTab =
   | 'arena'
@@ -53,6 +89,17 @@ export default function App() {
   useEffect(() => {
     document.documentElement.lang = lang;
   }, [lang]);
+
+  useEffect(() => {
+    void loadVoicesFromDatabase();
+    const unsubAuth = onAuthStateChanged(auth, (user) => {
+      void loadVoicesFromDatabase({
+        force: Boolean(user),
+        autoSyncIfAdmin: Boolean(user),
+      });
+    });
+    return () => unsubAuth();
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -220,63 +267,65 @@ export default function App() {
       <main
         className={`flex-1 w-full ${containerMaxW} mx-auto px-3 sm:px-6 py-4 sm:py-10 transition-[max-width] duration-200`}
       >
-        <div key={view} className="view-in">
-          {view === 'arena' && (
-            <ArenaView
-              lang={lang}
-              onVoteRecorded={handleVoteRecorded}
-              onShowToast={showToast}
-            />
-          )}
-          {view === 'leaderboard' && (
-            <LeaderboardView
-              lang={lang}
-              liveEloOffsets={liveEloOffsets}
-              liveVoteOffsets={liveVoteOffsets}
-            />
-          )}
-          {view === 'feedback' && (
-            <FeedbackView lang={lang} onShowToast={showToast} />
-          )}
-          {view === 'pricing' && (
-            <PricingView
-              lang={lang}
-              onOpenStudio={(planId) => {
-                setPreselectedPlan(planId ?? null);
-                handleNavigate('studio');
-              }}
-            />
-          )}
-          {view === 'about' && (
-            <AboutView
-              lang={lang}
-              onNavigate={(target) => handleNavigate(target)}
-            />
-          )}
-          {view === 'studio' && (
-            <StudioView
-              lang={lang}
-              preselectedPlanId={preselectedPlan}
-              onShowToast={showToast}
-              onOpenVoices={() => handleNavigate('voices')}
-            />
-          )}
-          {view === 'voices' && (
-            <VoicesView
-              lang={lang}
-              onShowToast={showToast}
-              onOpenInStudio={() => handleNavigate('studio')}
-            />
-          )}
-          {(view === 'terms' || view === 'privacy') && (
-            <LegalView
-              doc={view}
-              lang={lang}
-              onSwitchDoc={(doc) => handleNavigate(doc)}
-              onBack={() => handleNavigate('arena')}
-            />
-          )}
-        </div>
+        <AppErrorBoundary>
+          <div key={view} className="view-in">
+            {view === 'arena' && (
+              <ArenaView
+                lang={lang}
+                onVoteRecorded={handleVoteRecorded}
+                onShowToast={showToast}
+              />
+            )}
+            {view === 'leaderboard' && (
+              <LeaderboardView
+                lang={lang}
+                liveEloOffsets={liveEloOffsets}
+                liveVoteOffsets={liveVoteOffsets}
+              />
+            )}
+            {view === 'feedback' && (
+              <FeedbackView lang={lang} onShowToast={showToast} />
+            )}
+            {view === 'pricing' && (
+              <PricingView
+                lang={lang}
+                onOpenStudio={(planId) => {
+                  setPreselectedPlan(planId ?? null);
+                  handleNavigate('studio');
+                }}
+              />
+            )}
+            {view === 'about' && (
+              <AboutView
+                lang={lang}
+                onNavigate={(target) => handleNavigate(target)}
+              />
+            )}
+            {view === 'studio' && (
+              <StudioView
+                lang={lang}
+                preselectedPlanId={preselectedPlan}
+                onShowToast={showToast}
+                onOpenVoices={() => handleNavigate('voices')}
+              />
+            )}
+            {view === 'voices' && (
+              <VoicesView
+                lang={lang}
+                onShowToast={showToast}
+                onOpenInStudio={() => handleNavigate('studio')}
+              />
+            )}
+            {(view === 'terms' || view === 'privacy') && (
+              <LegalView
+                doc={view}
+                lang={lang}
+                onSwitchDoc={(doc) => handleNavigate(doc)}
+                onBack={() => handleNavigate('arena')}
+              />
+            )}
+          </div>
+        </AppErrorBoundary>
       </main>
 
       {/* Toast notification */}

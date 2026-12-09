@@ -44,12 +44,164 @@
         }
       },
       "required": ["uid", "displayName", "email", "minutesRemaining", "createdAt", "updatedAt"]
+    },
+    "VoiceEntry": {
+      "title": "VoiceEntry",
+      "description": "Stored system or custom AI voice catalog entry without PII or binary blobs.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique voice identifier matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the voice.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "language": {
+          "type": "string",
+          "description": "English language label.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "languageKm": {
+          "type": "string",
+          "description": "Khmer language label.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "countryCode": {
+          "type": "string",
+          "enum": ["KH", "VN", "CN", "GB", "US", "TH", "JP", "FR"],
+          "description": "Region/language flag code."
+        },
+        "gender": {
+          "type": "string",
+          "enum": ["female", "male"],
+          "description": "Voice gender."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["narration", "conversational", "storytelling", "news", "commercial"],
+          "description": "Voice category."
+        },
+        "ageLabel": {
+          "type": "string",
+          "description": "Human-readable age or recency label.",
+          "maxLength": 24
+        },
+        "usageCount": {
+          "type": "number",
+          "description": "Total voice generation count."
+        },
+        "usageLabel": {
+          "type": "string",
+          "description": "Formatted usage count label.",
+          "maxLength": 24
+        },
+        "recommended": {
+          "type": "boolean",
+          "description": "Whether the voice is featured/recommended."
+        },
+        "isCustom": {
+          "type": "boolean",
+          "description": "True if created by a user; false if built-in system voice."
+        },
+        "avatarGradient": {
+          "type": "string",
+          "description": "Avatar CSS gradient or gradient identifier.",
+          "maxLength": 200
+        },
+        "voiceName": {
+          "type": "string",
+          "enum": ["Kore", "Zephyr", "Puck", "Charon", "Fenrir"],
+          "description": "Underlying Gemini TTS voice timbre engine."
+        },
+        "stylePrompt": {
+          "type": "string",
+          "description": "Tone and speaking style instruction.",
+          "maxLength": 600
+        },
+        "sampleText": {
+          "type": "string",
+          "description": "Default sample preview script.",
+          "maxLength": 600
+        },
+        "hasReferenceAudio": {
+          "type": "boolean",
+          "description": "Whether the user attached a local reference audio sample."
+        },
+        "referenceFileName": {
+          "type": "string",
+          "description": "Optional sanitized filename of reference audio.",
+          "maxLength": 160
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"],
+          "description": "Catalog visibility scope."
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Creator UID for custom voices or 'system' for admin-managed built-in voices.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAtMs": {
+          "type": "number",
+          "description": "Client creation/catalog ordering timestamp in ms."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the voice record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the voice record was last updated."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "language",
+        "languageKm",
+        "countryCode",
+        "gender",
+        "category",
+        "ageLabel",
+        "usageCount",
+        "usageLabel",
+        "recommended",
+        "isCustom",
+        "avatarGradient",
+        "voiceName",
+        "stylePrompt",
+        "sampleText",
+        "hasReferenceAudio",
+        "visibility",
+        "ownerId",
+        "createdAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/users/{userId}/private/{docId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Owner-only private profile and studio balance document (docId='profile')."
+    },
+    "/voices/{voiceId}": {
+      "schema": { "$ref": "#/entities/VoiceEntry" },
+      "description": "Publicly readable non-PII AI voice catalog storing built-in and custom voice definitions."
     }
   }
 }

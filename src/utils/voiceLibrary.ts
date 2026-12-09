@@ -1,3 +1,15 @@
+import {
+  DbVoiceRecord,
+  SyncVoicesResult,
+  fetchAllVoicesFromDb,
+  syncVoicesToDatabase,
+  saveCustomVoiceToDb,
+  deleteCustomVoiceFromDb,
+  incrementVoiceUsageInDb,
+  isDbAdminSignedIn,
+  isDbAuthSignedIn,
+} from '../firebase';
+
 export type GeminiVoiceEngine = 'Kore' | 'Zephyr' | 'Puck' | 'Charon' | 'Fenrir';
 
 export interface SystemVoiceEntry {
@@ -13,6 +25,8 @@ export interface SystemVoiceEntry {
   usageLabel: string;
   recommended: boolean;
   isCustom?: boolean;
+  ownerId?: string;
+  inDatabase?: boolean;
   avatarGradient: string;
   voiceName: GeminiVoiceEngine;
   stylePrompt: string;
@@ -57,25 +71,6 @@ export const AVATAR_GRADIENTS: { id: string; css: string; label: string }[] = [
 
 export const BUILTIN_SYSTEM_VOICES: SystemVoiceEntry[] = [
   {
-    id: 'kiri-xiaoyu',
-    name: 'Xiaoyu',
-    language: 'Chinese',
-    languageKm: 'ចិន',
-    countryCode: 'CN',
-    gender: 'female',
-    category: 'conversational',
-    ageLabel: '1mo',
-    usageCount: 499,
-    usageLabel: '499',
-    recommended: true,
-    avatarGradient: AVATAR_GRADIENTS[1].css,
-    voiceName: 'Zephyr',
-    stylePrompt:
-      'Xiaoyu: smooth, bright female voice with fluent Chinese, English, and Khmer clarity',
-    sampleText: '你好，我是小雨，很高兴为您生成自然流畅的语音。',
-    createdAtMs: 1793900000000,
-  },
-  {
     id: 'kiri-emma',
     name: 'Emma',
     language: 'English',
@@ -109,8 +104,8 @@ export const BUILTIN_SYSTEM_VOICES: SystemVoiceEntry[] = [
     avatarGradient: AVATAR_GRADIENTS[2].css,
     voiceName: 'Zephyr',
     stylePrompt:
-      'Nita: bright, friendly, expressive young Cambodian Khmer female voice with lively conversational cadence',
-    sampleText: 'សួស្តី! ខ្ញុំឈ្មោះ នីតា ជាសំឡេង AI ភាសាខ្មែរដ៏រស់រវើក និងច្បាស់ល្អ។',
+      'Nita: real, warm, friendly young Cambodian Khmer woman speaking naturally with lively human rhythm, soft breath pauses, and authentic everyday Phnom Penh intonation',
+    sampleText: 'សួស្តី! ខ្ញុំឈ្មោះ នីតា ជាសំឡេងភាសាខ្មែរដ៏រស់រវើក និងធម្មជាតិដូចមនុស្សពិត។',
     createdAtMs: 1789000000000,
   },
   {
@@ -128,7 +123,7 @@ export const BUILTIN_SYSTEM_VOICES: SystemVoiceEntry[] = [
     avatarGradient: AVATAR_GRADIENTS[3].css,
     voiceName: 'Charon',
     stylePrompt:
-      'Bora: calm, resonant, authoritative Cambodian Khmer male voice for narration, news, and storytelling',
+      'Bora: calm, resonant, real-human Cambodian Khmer male speaker with natural chest warmth, unhurried breath phrasing, and authentic Khmer diction',
     sampleText: 'សូមស្វាគមន៍! ខ្ញុំគឺ បូរ៉ា សម្រាប់អានអត្ថបទព័ត៌មាន និងនិទានរឿងជាភាសាខ្មែរ។',
     createdAtMs: 1778000000000,
   },
@@ -147,7 +142,7 @@ export const BUILTIN_SYSTEM_VOICES: SystemVoiceEntry[] = [
     avatarGradient: AVATAR_GRADIENTS[2].css,
     voiceName: 'Kore',
     stylePrompt:
-      'Maly: signature sweet, warm, authentic Cambodian Khmer female voice with natural prosody and crystal-clear pronunciation',
+      'Maly: signature sweet, warm, genuine human Cambodian Khmer female voice with natural organic breathing, soft emotional prosody, and crystal-clear native Khmer pronunciation',
     sampleText: 'សួស្តីចាស! នាងខ្ញុំ ម៉ាលី រីករាយដែលបានជួយបង្កើតសំឡេងនិយាយភាសាខ្មែរដ៏ពីរោះ។',
     createdAtMs: 1777900000000,
   },
@@ -166,50 +161,128 @@ export const BUILTIN_SYSTEM_VOICES: SystemVoiceEntry[] = [
     avatarGradient: AVATAR_GRADIENTS[1].css,
     voiceName: 'Kore',
     stylePrompt:
-      'Bosba: poetic, gentle, soothing Cambodian Khmer female storyteller with soft emotional nuance',
+      'Bosba: poetic, gentle, deeply human Cambodian Khmer female storyteller with soft breathy warmth and heartfelt emotional nuance',
     sampleText: 'សួស្តី! ខ្ញុំឈ្មោះ បុស្បា សំឡេងទន់ភ្លន់សម្រាប់ការនិទានរឿង និងមាតិកាអប់រំ។',
     createdAtMs: 1777800000000,
   },
 
-  // 26 All voices (bringing total Explore count to 33, matching screenshot)
+  // Natural Human-Like Khmer Voices
   {
-    id: 'kiri-wei',
-    name: 'Wei',
-    language: 'Chinese',
-    languageKm: 'ចិន',
-    countryCode: 'CN',
-    gender: 'male',
-    category: 'narration',
-    ageLabel: '1mo',
-    usageCount: 803,
-    usageLabel: '803',
-    recommended: false,
-    avatarGradient: AVATAR_GRADIENTS[4].css,
-    voiceName: 'Charon',
-    stylePrompt:
-      'Wei: steady, composed male voice with natural Mandarin Chinese and English phrasing',
-    sampleText: '大家好，我是阿伟，为您提供沉稳清晰的旁白配音。',
-    createdAtMs: 1793700000000,
-  },
-  {
-    id: 'kiri-meilin',
-    name: 'Meilin',
-    language: 'Chinese',
-    languageKm: 'ចិន',
-    countryCode: 'CN',
+    id: 'kiri-kunthea',
+    name: 'Kunthea',
+    language: 'Khmer',
+    languageKm: 'ខ្មែរ',
+    countryCode: 'KH',
     gender: 'female',
     category: 'conversational',
-    ageLabel: '1mo',
-    usageCount: 880,
-    usageLabel: '880',
-    recommended: false,
-    avatarGradient: AVATAR_GRADIENTS[4].css,
+    ageLabel: 'New',
+    usageCount: 148000,
+    usageLabel: '148K',
+    recommended: true,
+    avatarGradient: AVATAR_GRADIENTS[0].css,
     voiceName: 'Kore',
     stylePrompt:
-      'Meilin: warm, expressive female voice with gentle conversational flow',
-    sampleText: '你好，我是美琳，声音温柔自然，适合日常对话与故事朗读。',
-    createdAtMs: 1793600000000,
+      'Kunthea: ultra-realistic human Cambodian woman speaking everyday Khmer in a relaxed Phnom Penh café tone, with natural micro-pauses, gentle audible breaths, warm smile in the voice, and zero robotic stiffness',
+    sampleText: 'សួស្តី! ថ្ងៃនេះមេឃស្រឡះស្អាតណាស់ [sighs] តោះយើងទៅអង្គុយផឹកកាហ្វេជជែកគ្នាលេងបន្តិចទៅណា។',
+    createdAtMs: 1794500000000,
   },
+  {
+    id: 'kiri-vannak',
+    name: 'Vannak',
+    language: 'Khmer',
+    languageKm: 'ខ្មែរ',
+    countryCode: 'KH',
+    gender: 'male',
+    category: 'conversational',
+    ageLabel: 'New',
+    usageCount: 112000,
+    usageLabel: '112K',
+    recommended: true,
+    avatarGradient: AVATAR_GRADIENTS[5].css,
+    voiceName: 'Charon',
+    stylePrompt:
+      'Vannak: authentic real-human Cambodian male podcast host voice, warm chest resonance, relaxed conversational pacing, natural chuckles, and genuine Phnom Penh Khmer phrasing',
+    sampleText: 'បាទ សួស្តីបងប្អូនទាំងអស់គ្នា! ថ្ងៃនេះខ្ញុំមានរឿងល្អមួយចង់ចែករំលែក [chuckles] ស្តាប់ហើយធានាថាពេញចិត្ត។',
+    createdAtMs: 1794400000000,
+  },
+  {
+    id: 'kiri-leakhena',
+    name: 'Leakhena',
+    language: 'Khmer',
+    languageKm: 'ខ្មែរ',
+    countryCode: 'KH',
+    gender: 'female',
+    category: 'storytelling',
+    ageLabel: 'New',
+    usageCount: 74500,
+    usageLabel: '74.5K',
+    recommended: false,
+    avatarGradient: AVATAR_GRADIENTS[2].css,
+    voiceName: 'Zephyr',
+    stylePrompt:
+      'Leakhena: deeply lifelike, empathetic human Cambodian Khmer woman speaking softly with natural emotional tenderness, subtle breath inflections, and heartfelt storytelling cadence',
+    sampleText: 'ពេលខ្លះគ្រាន់តែពាក្យសួរសុខទុក្ខមួយម៉ាត់ ក៏អាចធ្វើឱ្យចិត្តយើងកក់ក្តៅបានដែរណ៎ា។',
+    createdAtMs: 1794300000000,
+  },
+  {
+    id: 'kiri-pich',
+    name: 'Pich',
+    language: 'Khmer',
+    languageKm: 'ខ្មែរ',
+    countryCode: 'KH',
+    gender: 'male',
+    category: 'conversational',
+    ageLabel: 'New',
+    usageCount: 61800,
+    usageLabel: '61.8K',
+    recommended: false,
+    avatarGradient: AVATAR_GRADIENTS[1].css,
+    voiceName: 'Puck',
+    stylePrompt:
+      'Pich: spontaneous, natural young Cambodian Khmer male speaker like a real close friend talking—lively pitch curves, genuine warmth, natural laughs, and unscripted human rhythm',
+    sampleText: 'អេ! កុំភ្លេចញ៉ាំបាយផងណា [laughs] បើរវល់យ៉ាងណាក៏ត្រូវថែរក្សាសុខភាពដែរ។',
+    createdAtMs: 1794200000000,
+  },
+  {
+    id: 'kiri-sreypov',
+    name: 'Sreypov',
+    language: 'Khmer',
+    languageKm: 'ខ្មែរ',
+    countryCode: 'KH',
+    gender: 'female',
+    category: 'storytelling',
+    ageLabel: 'New',
+    usageCount: 53400,
+    usageLabel: '53.4K',
+    recommended: false,
+    avatarGradient: AVATAR_GRADIENTS[3].css,
+    voiceName: 'Kore',
+    stylePrompt:
+      'Sreypov: intimate, sincere human Cambodian female voice for heartfelt messages, romance, and emotional narration—rich vocal warmth, gentle sighs, and natural slow-burn phrasing',
+    sampleText: 'អរគុណសម្រាប់គ្រប់យ៉ាងដែលអ្នកបានធ្វើកន្លងមក [sighs] ខ្ញុំនឹងចងចាំទុកក្នុងចិត្តជានិច្ច។',
+    createdAtMs: 1794100000000,
+  },
+  {
+    id: 'kiri-visal',
+    name: 'Visal',
+    language: 'Khmer',
+    languageKm: 'ខ្មែរ',
+    countryCode: 'KH',
+    gender: 'male',
+    category: 'news',
+    ageLabel: 'New',
+    usageCount: 47200,
+    usageLabel: '47.2K',
+    recommended: false,
+    avatarGradient: AVATAR_GRADIENTS[4].css,
+    voiceName: 'Fenrir',
+    stylePrompt:
+      'Visal: poised, realistic human Cambodian male broadcaster and presenter—clear Khmer consonants, natural breathing between sentences, and credible studio presence without sounding synthetic',
+    sampleText: 'សូមស្វាគមន៍មកកាន់កម្មវិធីពិសេសប្រចាំថ្ងៃរបស់យើង សម្រាប់ជីវិតសម័យថ្មីនៅកម្ពុជា។',
+    createdAtMs: 1794000000000,
+  },
+
+  // All voices directory
   {
     id: 'v-a99afe',
     name: 'Ella',
@@ -225,7 +298,7 @@ export const BUILTIN_SYSTEM_VOICES: SystemVoiceEntry[] = [
     avatarGradient: AVATAR_GRADIENTS[2].css,
     voiceName: 'Kore',
     stylePrompt:
-      'Warm, natural, expressive Cambodian female narrator with clear Khmer and English articulation',
+      'Warm, natural, lifelike Cambodian human female narrator with expressive Khmer and English articulation and organic breath pacing',
     sampleText: 'សួស្តី! ខ្ញុំគឺ Ella ជាសំឡេងស្ទូឌីយោគុណភាពខ្ពស់សម្រាប់ភាសាខ្មែរ និងអង់គ្លេស។',
     createdAtMs: 1792000000000,
   },
@@ -244,7 +317,7 @@ export const BUILTIN_SYSTEM_VOICES: SystemVoiceEntry[] = [
     avatarGradient: AVATAR_GRADIENTS[1].css,
     voiceName: 'Zephyr',
     stylePrompt:
-      'Bright, crisp, responsive young female voice speaking naturally in Khmer and English',
+      'Bright, crisp, responsive human-sounding Cambodian female voice speaking naturally in Khmer and English',
     sampleText: 'សួស្តី! ខ្ញុំគឺ Ella Turbo បង្កើតសំឡេងរហ័សទាន់ចិត្ត និងច្បាស់ល្អ។',
     createdAtMs: 1791800000000,
   },
@@ -263,7 +336,7 @@ export const BUILTIN_SYSTEM_VOICES: SystemVoiceEntry[] = [
     avatarGradient: AVATAR_GRADIENTS[0].css,
     voiceName: 'Kore',
     stylePrompt:
-      'Sophea: professional Cambodian Khmer female newsreader with crisp, authoritative broadcast diction',
+      'Sophea: polished real-human Cambodian Khmer female newsreader with natural breath phrasing and crisp, authoritative broadcast diction',
     sampleText: 'សូមគោរពជម្រាបសួរ នាងខ្ញុំ សុភា សម្រាប់ការអានព័ត៌មានប្រចាំថ្ងៃ។',
     createdAtMs: 1791500000000,
   },
@@ -282,7 +355,7 @@ export const BUILTIN_SYSTEM_VOICES: SystemVoiceEntry[] = [
     avatarGradient: AVATAR_GRADIENTS[2].css,
     voiceName: 'Zephyr',
     stylePrompt:
-      'Channary: expressive, heartfelt Cambodian Khmer female voice ideal for audiobooks and literature',
+      'Channary: expressive, heartfelt human Cambodian Khmer female voice with natural emotional cadence for audiobooks and literature',
     sampleText: 'សួស្តីចាស! នាងខ្ញុំ ចាន់ណារី ចូលចិត្តអានរឿងនិទាន និងសៀវភៅសំឡេង។',
     createdAtMs: 1788500000000,
   },
@@ -301,7 +374,7 @@ export const BUILTIN_SYSTEM_VOICES: SystemVoiceEntry[] = [
     avatarGradient: AVATAR_GRADIENTS[3].css,
     voiceName: 'Fenrir',
     stylePrompt:
-      'Dara: energetic, confident Cambodian Khmer male voiceover artist for promos and commercials',
+      'Dara: energetic, confident real-human Cambodian Khmer male voiceover artist with lively inflection for promos and commercials',
     sampleText: 'សួស្តីបងប្អូន! ខ្ញុំ តារា សំឡេងស្វាហាប់សម្រាប់ស្ប៉តពាណិជ្ជកម្ម និងវីដេអូ។',
     createdAtMs: 1788000000000,
   },
@@ -320,7 +393,7 @@ export const BUILTIN_SYSTEM_VOICES: SystemVoiceEntry[] = [
     avatarGradient: AVATAR_GRADIENTS[5].css,
     voiceName: 'Charon',
     stylePrompt:
-      'Sovann: deep, calm Cambodian Khmer documentary narrator with measured pacing',
+      'Sovann: deep, calm real-human Cambodian Khmer documentary narrator with warm organic pauses and measured pacing',
     sampleText: 'សួស្តី! ខ្ញុំ សុវណ្ណ សំឡេងធ្ងន់ស្រទន់សម្រាប់ឯកសារប្រវត្តិសាស្ត្រ និងការអធិប្បាយ។',
     createdAtMs: 1786000000000,
   },
@@ -339,7 +412,7 @@ export const BUILTIN_SYSTEM_VOICES: SystemVoiceEntry[] = [
     avatarGradient: AVATAR_GRADIENTS[1].css,
     voiceName: 'Zephyr',
     stylePrompt:
-      'Vicheka: cheerful, modern Cambodian Khmer female voice for podcasts and social videos',
+      'Vicheka: cheerful, natural human Cambodian Khmer young woman voice for podcasts and social videos',
     sampleText: 'សួស្តីអ្នកទាំងអស់គ្នា! ខ្ញុំ វិចិត្រា សំឡេងបែបយុវវ័យសម័យថ្មី។',
     createdAtMs: 1785500000000,
   },
@@ -358,8 +431,8 @@ export const BUILTIN_SYSTEM_VOICES: SystemVoiceEntry[] = [
     avatarGradient: AVATAR_GRADIENTS[0].css,
     voiceName: 'Puck',
     stylePrompt:
-      'Rathana: friendly, approachable Cambodian Khmer male speaker with natural everyday cadence',
-    sampleText: 'សួស្តីបាទ! ខ្ញុំ រតនា រីករាយที่ได้ជួយអានអត្ថបទជូនអ្នក។',
+      'Rathana: friendly, approachable real-human Cambodian Khmer male speaker with relaxed everyday conversational cadence',
+    sampleText: 'សួស្តីបាទ! ខ្ញុំ រតនា រីករាយដែលបានជួយអានអត្ថបទជូនអ្នក។',
     createdAtMs: 1785000000000,
   },
   {
@@ -377,7 +450,7 @@ export const BUILTIN_SYSTEM_VOICES: SystemVoiceEntry[] = [
     avatarGradient: AVATAR_GRADIENTS[2].css,
     voiceName: 'Kore',
     stylePrompt:
-      'Sreyneang: articulate, poised Cambodian Khmer female educator voice for e-learning and tutorials',
+      'Sreyneang: articulate, warm human Cambodian Khmer female educator voice with patient natural pacing for e-learning',
     sampleText: 'សួស្តីសិស្សានុសិស្ស! នាងខ្ញុំ ស្រីនាង សម្រាប់មេរៀន និងការបង្រៀន។',
     createdAtMs: 1783000000000,
   },
@@ -396,7 +469,7 @@ export const BUILTIN_SYSTEM_VOICES: SystemVoiceEntry[] = [
     avatarGradient: AVATAR_GRADIENTS[4].css,
     voiceName: 'Charon',
     stylePrompt:
-      'Sokha: formal, steady Cambodian Khmer male broadcast anchor voice',
+      'Sokha: calm, credible real-human Cambodian Khmer male broadcast anchor with natural breath rhythm',
     sampleText: 'សូមស្វាគមន៍មកកាន់កម្មវិធីព័ត៌មាន ខ្ញុំបាទ សុខា។',
     createdAtMs: 1782500000000,
   },
@@ -415,7 +488,7 @@ export const BUILTIN_SYSTEM_VOICES: SystemVoiceEntry[] = [
     avatarGradient: AVATAR_GRADIENTS[3].css,
     voiceName: 'Kore',
     stylePrompt:
-      'Chanthou: calm, melodic Cambodian Khmer female voice with gentle pacing',
+      'Chanthou: calm, melodic real-human Cambodian Khmer female storyteller with soft emotional phrasing',
     sampleText: 'សួស្តីចាស! នាងខ្ញុំ ចាន់ធូ សំឡេងស្រទន់សម្រាប់រឿងនិទានខ្មែរ។',
     createdAtMs: 1780500000000,
   },
@@ -434,7 +507,7 @@ export const BUILTIN_SYSTEM_VOICES: SystemVoiceEntry[] = [
     avatarGradient: AVATAR_GRADIENTS[5].css,
     voiceName: 'Puck',
     stylePrompt:
-      'Kiri: balanced, clear Cambodian Khmer male studio voice with crisp diction',
+      'Kiri: balanced, warm real-human Cambodian Khmer male studio speaker with crisp native pronunciation',
     sampleText: 'សួស្តី! ខ្ញុំគឺ គិរី សំឡេងស្ទូឌីយោភាសាខ្មែរដ៏ច្បាស់ល្អ។',
     createdAtMs: 1780000000000,
   },
@@ -453,7 +526,7 @@ export const BUILTIN_SYSTEM_VOICES: SystemVoiceEntry[] = [
     avatarGradient: AVATAR_GRADIENTS[1].css,
     voiceName: 'Fenrir',
     stylePrompt:
-      'Arun: warm, upbeat Cambodian Khmer male voice with clear phrasing',
+      'Arun: warm, upbeat real-human Cambodian Khmer male speaker with friendly natural phrasing',
     sampleText: 'អរុណសួស្តី! ខ្ញុំ អរុណ សំឡេងស្រស់ស្រាយសម្រាប់គ្រប់មាតិកា។',
     createdAtMs: 1779500000000,
   },
@@ -533,67 +606,33 @@ export const BUILTIN_SYSTEM_VOICES: SystemVoiceEntry[] = [
     sampleText: 'Welcome! I am Sophia, delivering studio-grade voiceovers in seconds.',
     createdAtMs: 1787500000000,
   },
-  {
-    id: 'kiri-hao',
-    name: 'Hao',
-    language: 'Chinese',
-    languageKm: 'ចិន',
-    countryCode: 'CN',
-    gender: 'male',
-    category: 'commercial',
-    ageLabel: '2mo',
-    usageCount: 720,
-    usageLabel: '720',
-    recommended: false,
-    avatarGradient: AVATAR_GRADIENTS[0].css,
-    voiceName: 'Fenrir',
-    stylePrompt:
-      'Hao: energetic, resonant Chinese male broadcaster voice',
-    sampleText: '大家好，我是阿浩，声音饱满有力，适合宣传与解说。',
-    createdAtMs: 1790200000000,
-  },
-  {
-    id: 'kiri-mei',
-    name: 'Mei',
-    language: 'Chinese',
-    languageKm: 'ចិន',
-    countryCode: 'CN',
-    gender: 'female',
-    category: 'storytelling',
-    ageLabel: '3mo',
-    usageCount: 1120,
-    usageLabel: '1.1K',
-    recommended: false,
-    avatarGradient: AVATAR_GRADIENTS[2].css,
-    voiceName: 'Zephyr',
-    stylePrompt:
-      'Mei: gentle, expressive Chinese female audiobook narrator',
-    sampleText: '您好，我是小梅，用温和的声音为您讲述每一个故事。',
-    createdAtMs: 1787000000000,
-  },
-  {
-    id: 'kiri-yuki',
-    name: 'Yuki',
-    language: 'Japanese',
-    languageKm: 'ជប៉ុន',
-    countryCode: 'JP',
-    gender: 'female',
-    category: 'conversational',
-    ageLabel: '2mo',
-    usageCount: 690,
-    usageLabel: '690',
-    recommended: false,
-    avatarGradient: AVATAR_GRADIENTS[4].css,
-    voiceName: 'Zephyr',
-    stylePrompt:
-      'Yuki: bright, natural Japanese and English female voice with crisp articulation',
-    sampleText: 'こんにちは、ユキです。自然で聞き取りやすい音声をお届けします。',
-    createdAtMs: 1789800000000,
-  },
 ];
 
 const CUSTOM_VOICES_STORAGE_KEY = 'vocal_ai_custom_voices_v1';
 const ACTIVE_VOICE_STORAGE_KEY = 'vocal_ai_active_voice_id_v1';
+
+export interface VoiceDbSyncState {
+  loadedFromDb: boolean;
+  isLoading: boolean;
+  isSyncing: boolean;
+  syncedVoiceIds: string[];
+  totalInDb: number;
+  lastError: string | null;
+  lastSyncedAt: number | null;
+}
+
+let dbVoicesMap = new Map<string, SystemVoiceEntry>();
+let hasLoadedFromDbOnce = false;
+let hasAutoSyncedThisSession = false;
+let dbSyncState: VoiceDbSyncState = {
+  loadedFromDb: false,
+  isLoading: false,
+  isSyncing: false,
+  syncedVoiceIds: [],
+  totalInDb: 0,
+  lastError: null,
+  lastSyncedAt: null,
+};
 
 const libraryListeners = new Set<() => void>();
 
@@ -608,7 +647,60 @@ export function subscribeToVoiceLibrary(cb: () => void): () => void {
   };
 }
 
-export function getCustomVoices(): SystemVoiceEntry[] {
+export function getVoiceDbSyncState(): VoiceDbSyncState {
+  return dbSyncState;
+}
+
+function dbRecordToSystemVoice(record: DbVoiceRecord): SystemVoiceEntry {
+  return {
+    id: record.id,
+    name: record.name,
+    language: record.language,
+    languageKm: record.languageKm,
+    countryCode: record.countryCode,
+    gender: record.gender,
+    category: record.category,
+    ageLabel: record.ageLabel,
+    usageCount: record.usageCount,
+    usageLabel: record.usageLabel,
+    recommended: record.recommended,
+    isCustom: record.isCustom,
+    ownerId: record.ownerId,
+    inDatabase: true,
+    avatarGradient: record.avatarGradient,
+    voiceName: record.voiceName,
+    stylePrompt: record.stylePrompt,
+    sampleText: record.sampleText,
+    referenceFileName: record.referenceFileName,
+    createdAtMs: record.createdAtMs,
+  };
+}
+
+function toDbVoiceRecord(voice: SystemVoiceEntry): DbVoiceRecord {
+  return {
+    id: voice.id,
+    name: voice.name,
+    language: voice.language,
+    languageKm: voice.languageKm,
+    countryCode: voice.countryCode,
+    gender: voice.gender,
+    category: voice.category,
+    ageLabel: voice.ageLabel,
+    usageCount: voice.usageCount,
+    usageLabel: voice.usageLabel,
+    recommended: voice.recommended,
+    isCustom: Boolean(voice.isCustom),
+    avatarGradient: voice.avatarGradient,
+    voiceName: voice.voiceName,
+    stylePrompt: voice.stylePrompt,
+    sampleText: voice.sampleText,
+    hasReferenceAudio: Boolean(voice.referenceAudioDataUrl || voice.referenceFileName),
+    referenceFileName: voice.referenceFileName,
+    createdAtMs: voice.createdAtMs,
+  };
+}
+
+function readLocalCustomVoices(): SystemVoiceEntry[] {
   if (typeof window === 'undefined') return [];
   try {
     const raw = localStorage.getItem(CUSTOM_VOICES_STORAGE_KEY);
@@ -627,9 +719,178 @@ export function getCustomVoices(): SystemVoiceEntry[] {
   }
 }
 
+export function getCustomVoices(): SystemVoiceEntry[] {
+  const localCustom = readLocalCustomVoices();
+  const merged = new Map<string, SystemVoiceEntry>();
+
+  for (const v of dbVoicesMap.values()) {
+    if (v.isCustom) {
+      merged.set(v.id, v);
+    }
+  }
+  for (const v of localCustom) {
+    const fromDb = merged.get(v.id);
+    if (fromDb) {
+      merged.set(v.id, {
+        ...fromDb,
+        referenceAudioDataUrl: v.referenceAudioDataUrl,
+        inDatabase: true,
+      });
+    } else {
+      merged.set(v.id, { ...v, isCustom: true, inDatabase: dbVoicesMap.has(v.id) });
+    }
+  }
+
+  return Array.from(merged.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
+}
+
 export function getAllSystemVoices(): SystemVoiceEntry[] {
   const custom = getCustomVoices();
-  return [...custom, ...BUILTIN_SYSTEM_VOICES];
+  const merged = new Map<string, SystemVoiceEntry>();
+
+  for (const v of custom) {
+    merged.set(v.id, v);
+  }
+
+  for (const builtin of BUILTIN_SYSTEM_VOICES) {
+    const fromDb = dbVoicesMap.get(builtin.id);
+    if (fromDb) {
+      merged.set(builtin.id, {
+        ...builtin,
+        usageCount: Math.max(builtin.usageCount, fromDb.usageCount),
+        usageLabel:
+          fromDb.usageCount >= builtin.usageCount
+            ? fromDb.usageLabel
+            : builtin.usageLabel,
+        inDatabase: true,
+        ownerId: fromDb.ownerId,
+      });
+    } else {
+      merged.set(builtin.id, { ...builtin, inDatabase: false });
+    }
+  }
+
+  // Include any extra non-custom voices stored in DB that are not in BUILTIN_SYSTEM_VOICES
+  for (const dbVoice of dbVoicesMap.values()) {
+    if (!merged.has(dbVoice.id)) {
+      merged.set(dbVoice.id, dbVoice);
+    }
+  }
+
+  return Array.from(merged.values());
+}
+
+export async function loadVoicesFromDatabase(
+  options: { force?: boolean; autoSyncIfAdmin?: boolean } = {}
+): Promise<SystemVoiceEntry[]> {
+  if (hasLoadedFromDbOnce && !options.force && !options.autoSyncIfAdmin) {
+    return getAllSystemVoices();
+  }
+
+  dbSyncState = {
+    ...dbSyncState,
+    isLoading: true,
+    lastError: null,
+  };
+  notifyLibraryListeners();
+
+  try {
+    const records = await fetchAllVoicesFromDb();
+    const nextMap = new Map<string, SystemVoiceEntry>();
+    for (const r of records) {
+      nextMap.set(r.id, dbRecordToSystemVoice(r));
+    }
+    dbVoicesMap = nextMap;
+    hasLoadedFromDbOnce = true;
+
+    dbSyncState = {
+      ...dbSyncState,
+      loadedFromDb: true,
+      isLoading: false,
+      syncedVoiceIds: Array.from(nextMap.keys()),
+      totalInDb: nextMap.size,
+      lastError: null,
+    };
+    notifyLibraryListeners();
+
+    if (
+      options.autoSyncIfAdmin &&
+      !hasAutoSyncedThisSession &&
+      isDbAdminSignedIn()
+    ) {
+      const allVoices = getAllSystemVoices();
+      const hasMissing = allVoices.some((v) => !nextMap.has(v.id));
+      if (hasMissing) {
+        hasAutoSyncedThisSession = true;
+        await storeAllVoicesInDatabase({ updateExisting: false });
+      }
+    }
+
+    return getAllSystemVoices();
+  } catch (err: unknown) {
+    dbSyncState = {
+      ...dbSyncState,
+      isLoading: false,
+      lastError:
+        err instanceof Error ? err.message : 'Unable to load voices from database.',
+    };
+    notifyLibraryListeners();
+    return getAllSystemVoices();
+  }
+}
+
+export async function storeAllVoicesInDatabase(
+  options: { updateExisting?: boolean } = { updateExisting: true }
+): Promise<SyncVoicesResult> {
+  if (!isDbAuthSignedIn()) {
+    throw new Error('AUTH_REQUIRED');
+  }
+
+  dbSyncState = {
+    ...dbSyncState,
+    isSyncing: true,
+    lastError: null,
+  };
+  notifyLibraryListeners();
+
+  try {
+    const allVoices = getAllSystemVoices();
+    const result = await syncVoicesToDatabase(
+      allVoices.map(toDbVoiceRecord),
+      options
+    );
+    const refreshed = await fetchAllVoicesFromDb();
+    const nextMap = new Map<string, SystemVoiceEntry>();
+    for (const r of refreshed) {
+      nextMap.set(r.id, dbRecordToSystemVoice(r));
+    }
+    dbVoicesMap = nextMap;
+    hasLoadedFromDbOnce = true;
+
+    dbSyncState = {
+      loadedFromDb: true,
+      isLoading: false,
+      isSyncing: false,
+      syncedVoiceIds: Array.from(nextMap.keys()),
+      totalInDb: nextMap.size,
+      lastError: null,
+      lastSyncedAt: Date.now(),
+    };
+    notifyLibraryListeners();
+    return {
+      ...result,
+      totalInDb: nextMap.size,
+    };
+  } catch (err: unknown) {
+    dbSyncState = {
+      ...dbSyncState,
+      isSyncing: false,
+      lastError:
+        err instanceof Error ? err.message : 'Failed to store voices in database.',
+    };
+    notifyLibraryListeners();
+    throw err;
+  }
 }
 
 export function getActiveVoiceId(): string {
@@ -657,7 +918,12 @@ export function setActiveVoiceId(voiceId: string): void {
 export function getActiveVoice(): SystemVoiceEntry {
   const id = getActiveVoiceId();
   const all = getAllSystemVoices();
-  return all.find((v) => v.id === id) ?? BUILTIN_SYSTEM_VOICES[5]; // Maly
+  return (
+    all.find((v) => v.id === id) ??
+    all.find((v) => v.id === 'kiri-maly') ??
+    BUILTIN_SYSTEM_VOICES.find((v) => v.id === 'kiri-maly') ??
+    BUILTIN_SYSTEM_VOICES[0]
+  );
 }
 
 export interface NewCustomVoiceInput {
@@ -676,7 +942,7 @@ export interface NewCustomVoiceInput {
 }
 
 export function addCustomVoiceToSystem(input: NewCustomVoiceInput): SystemVoiceEntry {
-  const existing = getCustomVoices();
+  const existing = readLocalCustomVoices();
   const cleanName = input.name.trim() || 'My Custom Voice';
   const id = `custom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   const defaultStyle =
@@ -701,6 +967,7 @@ export function addCustomVoiceToSystem(input: NewCustomVoiceInput): SystemVoiceE
     usageLabel: '1',
     recommended: false,
     isCustom: true,
+    inDatabase: false,
     avatarGradient: input.avatarGradient || AVATAR_GRADIENTS[2].css,
     voiceName: input.voiceName,
     stylePrompt: defaultStyle,
@@ -728,12 +995,31 @@ export function addCustomVoiceToSystem(input: NewCustomVoiceInput): SystemVoiceE
     }
   }
 
+  if (isDbAuthSignedIn()) {
+    void saveCustomVoiceToDb(toDbVoiceRecord(newVoice))
+      .then((saved) => {
+        if (saved) {
+          dbVoicesMap.set(newVoice.id, { ...newVoice, inDatabase: true });
+          dbSyncState = {
+            ...dbSyncState,
+            syncedVoiceIds: Array.from(dbVoicesMap.keys()),
+            totalInDb: dbVoicesMap.size,
+            lastSyncedAt: Date.now(),
+          };
+          notifyLibraryListeners();
+        }
+      })
+      .catch(() => {
+        // Keep local copy if DB write fails
+      });
+  }
+
   notifyLibraryListeners();
   return newVoice;
 }
 
 export function removeCustomVoiceFromSystem(voiceId: string): void {
-  const existing = getCustomVoices();
+  const existing = readLocalCustomVoices();
   const updated = existing.filter((v) => v.id !== voiceId);
   try {
     localStorage.setItem(CUSTOM_VOICES_STORAGE_KEY, JSON.stringify(updated));
@@ -743,25 +1029,65 @@ export function removeCustomVoiceFromSystem(voiceId: string): void {
   } catch {
     // ignore
   }
+
+  if (dbVoicesMap.has(voiceId)) {
+    dbVoicesMap.delete(voiceId);
+    dbSyncState = {
+      ...dbSyncState,
+      syncedVoiceIds: Array.from(dbVoicesMap.keys()),
+      totalInDb: dbVoicesMap.size,
+    };
+    if (isDbAuthSignedIn()) {
+      void deleteCustomVoiceFromDb(voiceId).catch(() => {
+        // ignore if already removed or not owned
+      });
+    }
+  }
+
   notifyLibraryListeners();
 }
 
 export function incrementVoiceUsage(voiceId: string): void {
-  const existing = getCustomVoices();
+  const existing = readLocalCustomVoices();
   const idx = existing.findIndex((v) => v.id === voiceId);
-  if (idx === -1) return;
-  const target = existing[idx];
-  const nextCount = (target.usageCount || 0) + 1;
-  existing[idx] = {
-    ...target,
-    usageCount: nextCount,
-    usageLabel: nextCount >= 1000 ? `${(nextCount / 1000).toFixed(1)}K` : String(nextCount),
-  };
-  try {
-    localStorage.setItem(CUSTOM_VOICES_STORAGE_KEY, JSON.stringify(existing));
-  } catch {
-    // ignore
+  let nextCount = 1;
+  let nextLabel = '1';
+
+  if (idx !== -1) {
+    const target = existing[idx];
+    nextCount = (target.usageCount || 0) + 1;
+    nextLabel =
+      nextCount >= 1000 ? `${(nextCount / 1000).toFixed(1)}K` : String(nextCount);
+    existing[idx] = {
+      ...target,
+      usageCount: nextCount,
+      usageLabel: nextLabel,
+    };
+    try {
+      localStorage.setItem(CUSTOM_VOICES_STORAGE_KEY, JSON.stringify(existing));
+    } catch {
+      // ignore
+    }
+  } else {
+    const dbVoice = dbVoicesMap.get(voiceId);
+    if (dbVoice) {
+      nextCount = (dbVoice.usageCount || 0) + 1;
+      nextLabel =
+        nextCount >= 1000
+          ? `${(nextCount / 1000).toFixed(1)}K`
+          : String(nextCount);
+      dbVoicesMap.set(voiceId, {
+        ...dbVoice,
+        usageCount: nextCount,
+        usageLabel: nextLabel,
+      });
+    }
   }
+
+  if (dbVoicesMap.has(voiceId) && isDbAuthSignedIn()) {
+    void incrementVoiceUsageInDb(voiceId, nextCount, nextLabel);
+  }
+
   notifyLibraryListeners();
 }
 

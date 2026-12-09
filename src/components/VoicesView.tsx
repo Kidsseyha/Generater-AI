@@ -1,7 +1,15 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import {
+  auth,
+  isDbAdminSignedIn,
+  isDbAuthSignedIn,
+  signInWithGoogleForDatabase,
+} from '../firebase';
 import {
   SystemVoiceEntry,
   GeminiVoiceEngine,
+  VoiceDbSyncState,
   getAllSystemVoices,
   getCustomVoices,
   getActiveVoiceId,
@@ -10,6 +18,9 @@ import {
   removeCustomVoiceFromSystem,
   incrementVoiceUsage,
   subscribeToVoiceLibrary,
+  loadVoicesFromDatabase,
+  storeAllVoicesInDatabase,
+  getVoiceDbSyncState,
 } from '../utils/voiceLibrary';
 import {
   synthesizeRealVoiceClip,
@@ -271,6 +282,10 @@ export const VoicesView: React.FC<{
   const [activeVoiceId, setActiveVoiceIdState] = useState<string>(() =>
     getActiveVoiceId()
   );
+  const [dbSync, setDbSync] = useState<VoiceDbSyncState>(() =>
+    getVoiceDbSyncState()
+  );
+  const [dbUser, setDbUser] = useState<User | null>(() => auth.currentUser);
 
   // Segmented tabs: 'explore' | 'my-voices'
   const [activeTab, setActiveTab] = useState<'explore' | 'my-voices'>('explore');
@@ -300,8 +315,17 @@ export const VoicesView: React.FC<{
 
   // Browser microphone recording for custom voice reference sample
   const [isRecordingMic, setIsRecordingMic] = useState(false);
+  const [isConnectingMic, setIsConnectingMic] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [micLevel, setMicLevel] = useState(0);
+  const [micDevices, setMicDevices] = useState<MediaDeviceInfo[]>([]);
+  const [selectedMicDeviceId, setSelectedMicDeviceId] = useState<string>('');
+  const [connectedMicLabel, setConnectedMicLabel] = useState<string>('');
+  const [micErrorMsg, setMicErrorMsg] = useState<string | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const micAudioCtxRef = useRef<AudioContext | null>(null);
+  const micLevelRafRef = useRef<number | null>(null);
   const micTimerRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -321,23 +345,121 @@ export const VoicesView: React.FC<{
       setAllVoices(getAllSystemVoices());
       setCustomVoices(getCustomVoices());
       setActiveVoiceIdState(getActiveVoiceId());
+      setDbSync(getVoiceDbSyncState());
     };
     const unsub = subscribeToVoiceLibrary(refresh);
+    const unsubAuth = onAuthStateChanged(auth, (u) => {
+      setDbUser(u);
+    });
+    void loadVoicesFromDatabase({ autoSyncIfAdmin: true });
     return () => {
       unsub();
+      unsubAuth();
       voiceSynth.stop();
     };
   }, []);
 
+  const handleStoreAllVoicesInDb = async () => {
+    if (dbSync.isSyncing) return;
+    try {
+      if (!isDbAuthSignedIn()) {
+        const signedInUser = await signInWithGoogleForDatabase();
+        setDbUser(signedInUser);
+      }
+      const res = await storeAllVoicesInDatabase({ updateExisting: true });
+      if (res.skippedSystemVoices > 0 && !isDbAdminSignedIn()) {
+        onShowToast(
+          isKm
+            ? `បានរក្សាទុកសំឡេងផ្ទាល់ខ្លួន (${res.totalInDb} ក្នុង DB)។ សំឡេងប្រព័ន្ធត្រូវការគណនី Admin ដើម្បីកែប្រែ។`
+            : `Synced your custom voices (${res.totalInDb} in DB). System voices require the admin account to overwrite.`
+        );
+      } else {
+        onShowToast(
+          isKm
+            ? `បានរក្សាទុកសំឡេងទាំងអស់ (${res.totalInDb}) ទៅក្នុង Database រួចរាល់!`
+            : `Stored all ${res.totalInDb} voices in the database!`
+        );
+      }
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/popup-closed-by-user') {
+        onShowToast(
+          isKm
+            ? 'បានបិទផ្ទាំងចូលគណនី Google មុនពេលរក្សាទុក'
+            : 'Google sign-in was closed before saving.'
+        );
+        return;
+      }
+      onShowToast(
+        err instanceof Error
+          ? err.message
+          : isKm
+          ? 'មិនអាចរក្សាទុកសំឡេងទៅក្នុង Database បានទេ'
+          : 'Unable to store voices in database.'
+      );
+    }
+  };
+
+  const stopMicHardware = () => {
+    if (micTimerRef.current) {
+      window.clearInterval(micTimerRef.current);
+      micTimerRef.current = null;
+    }
+    if (micLevelRafRef.current) {
+      window.cancelAnimationFrame(micLevelRafRef.current);
+      micLevelRafRef.current = null;
+    }
+    if (micAudioCtxRef.current) {
+      void micAudioCtxRef.current.close().catch(() => {});
+      micAudioCtxRef.current = null;
+    }
+    if (micStreamRef.current) {
+      micStreamRef.current.getTracks().forEach((t) => t.stop());
+      micStreamRef.current = null;
+    }
+    setMicLevel(0);
+  };
+
+  const refreshMicDeviceList = async () => {
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices?.enumerateDevices
+    ) {
+      return;
+    }
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const inputs = devices.filter((d) => d.kind === 'audioinput');
+      setMicDevices(inputs);
+      if (!selectedMicDeviceId && inputs.length > 0) {
+        setSelectedMicDeviceId(inputs[0].deviceId);
+      }
+    } catch {
+      // ignore enumeration errors prior to permission
+    }
+  };
+
+  useEffect(() => {
+    if (!showAddModal) return;
+    void refreshMicDeviceList();
+    const md = navigator?.mediaDevices;
+    if (!md?.addEventListener) return;
+    const onChange = () => void refreshMicDeviceList();
+    md.addEventListener('devicechange', onChange);
+    return () => {
+      md.removeEventListener('devicechange', onChange);
+    };
+  }, [showAddModal]);
+
   useEffect(() => {
     return () => {
-      if (micTimerRef.current) window.clearInterval(micTimerRef.current);
       if (
         mediaRecorderRef.current &&
         mediaRecorderRef.current.state !== 'inactive'
       ) {
         mediaRecorderRef.current.stop();
       }
+      stopMicHardware();
     };
   }, []);
 
@@ -509,9 +631,97 @@ export const VoicesView: React.FC<{
       return;
     }
 
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === 'undefined'
+    ) {
+      const unsupported = isKm
+        ? 'កម្មវិធីរុករក ឬឧបករណ៍នេះមិនគាំទ្រការថតសំឡេងពីមេក្រូហ្វូនទេ។'
+        : 'Device microphone recording is not supported in this browser.';
+      setMicErrorMsg(unsupported);
+      onShowToast(unsupported);
+      return;
+    }
+
+    setMicErrorMsg(null);
+    setIsConnectingMic(true);
+
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const recorder = new MediaRecorder(stream);
+      const audioConstraint: MediaTrackConstraints | boolean = selectedMicDeviceId
+        ? {
+            deviceId: { exact: selectedMicDeviceId },
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          }
+        : {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          };
+
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: audioConstraint,
+        });
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      }
+
+      micStreamRef.current = stream;
+      const activeTrack = stream.getAudioTracks()[0];
+      const trackLabel =
+        activeTrack?.label?.trim() ||
+        (isKm ? 'មេក្រូហ្វូនឧបករណ៍' : 'Device Microphone');
+      setConnectedMicLabel(trackLabel);
+      void refreshMicDeviceList();
+
+      // Start live input level monitoring via Web Audio AnalyserNode
+      try {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext })
+            .webkitAudioContext;
+        if (AudioCtx) {
+          const ctx = new AudioCtx();
+          const source = ctx.createMediaStreamSource(stream);
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 256;
+          source.connect(analyser);
+          micAudioCtxRef.current = ctx;
+          const data = new Uint8Array(analyser.frequencyBinCount);
+          const tickLevel = () => {
+            if (!micAudioCtxRef.current) return;
+            analyser.getByteFrequencyData(data);
+            let sum = 0;
+            for (let i = 0; i < data.length; i++) sum += data[i];
+            const avg = sum / Math.max(1, data.length);
+            setMicLevel(Math.min(100, Math.round((avg / 128) * 100)));
+            micLevelRafRef.current = window.requestAnimationFrame(tickLevel);
+          };
+          micLevelRafRef.current = window.requestAnimationFrame(tickLevel);
+        }
+      } catch {
+        // Level meter optional; recording continues cleanly
+      }
+
+      const preferredMimeTypes = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4',
+        'audio/ogg;codecs=opus',
+      ];
+      const supportedMime = preferredMimeTypes.find(
+        (m) =>
+          typeof MediaRecorder.isTypeSupported === 'function' &&
+          MediaRecorder.isTypeSupported(m)
+      );
+
+      const recorder = supportedMime
+        ? new MediaRecorder(stream, { mimeType: supportedMime })
+        : new MediaRecorder(stream);
       const chunks: BlobPart[] = [];
 
       recorder.ondataavailable = (ev) => {
@@ -519,31 +729,53 @@ export const VoicesView: React.FC<{
       };
 
       recorder.onstop = () => {
-        stream.getTracks().forEach((t) => t.stop());
-        const blob = new Blob(chunks, { type: 'audio/webm' });
+        const recordedMime =
+          recorder.mimeType || supportedMime || 'audio/webm';
+        stopMicHardware();
+        const blob = new Blob(chunks, { type: recordedMime });
+        const ext = recordedMime.includes('mp4')
+          ? 'm4a'
+          : recordedMime.includes('ogg')
+          ? 'ogg'
+          : 'webm';
         const reader = new FileReader();
         reader.onload = () => {
           if (typeof reader.result === 'string') {
             setRefAudioDataUrl(reader.result);
-            setRefFileName(`mic-voice-sample-${Date.now().toString().slice(-4)}.webm`);
+            setRefFileName(
+              `mic-voice-sample-${Date.now().toString().slice(-4)}.${ext}`
+            );
           }
         };
         reader.readAsDataURL(blob);
       };
 
       mediaRecorderRef.current = recorder;
-      recorder.start();
+      recorder.start(250);
+      setIsConnectingMic(false);
       setRecordingSeconds(0);
       setIsRecordingMic(true);
       micTimerRef.current = window.setInterval(() => {
         setRecordingSeconds((s) => s + 1);
       }, 1000);
-    } catch {
-      onShowToast(
-        isKm
-          ? 'មិនអាចបើកមេក្រូហ្វូនបានទេ សូមពិនិត្យការអនុញ្ញាតក្នុងកម្មវិធីរុករក'
-          : 'Microphone access denied or unavailable. You can still upload an audio file or add the voice profile directly.'
-      );
+    } catch (err: unknown) {
+      setIsConnectingMic(false);
+      stopMicHardware();
+      const errName = (err as { name?: string })?.name || '';
+      const msg =
+        errName === 'NotFoundError' || errName === 'DevicesNotFoundError'
+          ? isKm
+            ? 'រកមិនឃើញមេក្រូហ្វូនភ្ជាប់ជាមួយឧបករណ៍របស់អ្នកទេ។'
+            : 'No microphone was found on your device.'
+          : errName === 'NotReadableError' || errName === 'TrackStartError'
+          ? isKm
+            ? 'មេក្រូហ្វូនកំពុងត្រូវបានប្រើដោយកម្មវិធីផ្សេងទៀត។'
+            : 'Your device microphone is currently in use by another app.'
+          : isKm
+          ? 'សូមអនុញ្ញាតការប្រើប្រាស់មេក្រូហ្វូន (Allow Microphone) ក្នុងកម្មវិធីរុករករបស់អ្នក។'
+          : 'Microphone permission denied. Allow microphone access in your browser and try again.';
+      setMicErrorMsg(msg);
+      onShowToast(msg);
     }
   };
 
@@ -695,6 +927,14 @@ export const VoicesView: React.FC<{
               {voice.isCustom && (
                 <span className="px-1.5 py-0.5 rounded bg-accent-soft text-accent-ink text-[10px] font-medium">
                   {isKm ? 'សំឡេងខ្ញុំ' : 'Custom'}
+                </span>
+              )}
+              {voice.inDatabase && (
+                <span
+                  title={isKm ? 'បានរក្សាទុកក្នុង Database' : 'Stored in database'}
+                  className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[10px] font-mono"
+                >
+                  DB
                 </span>
               )}
             </div>
@@ -936,6 +1176,69 @@ export const VoicesView: React.FC<{
           </p>
         </div>
 
+        {/* Database Sync Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-sunk border border-line/70 text-xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <span
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                dbSync.totalInDb >= allVoices.length && allVoices.length > 0
+                  ? 'bg-emerald-500'
+                  : dbSync.totalInDb > 0
+                  ? 'bg-amber-500'
+                  : 'bg-ink-3/50'
+              }`}
+            />
+            <span className="text-ink-2 truncate">
+              {dbSync.isLoading
+                ? isKm
+                  ? 'កំពុងផ្ទុកសំឡេងពី Database…'
+                  : 'Loading voices from database…'
+                : isKm
+                ? `Database៖ ${dbSync.totalInDb} / ${allVoices.length} សំឡេងត្រូវបានរក្សាទុក`
+                : `Database: ${dbSync.totalInDb} / ${allVoices.length} voices stored`}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            disabled={dbSync.isSyncing}
+            onClick={() => void handleStoreAllVoicesInDb()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-ink text-surface hover:opacity-90 disabled:opacity-60 text-[11px] font-medium shrink-0 cursor-pointer transition-opacity"
+          >
+            {dbSync.isSyncing ? (
+              <span className="w-3 h-3 border-2 border-current/30 border-t-current rounded-full animate-spin" />
+            ) : (
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <ellipse cx="12" cy="5" rx="9" ry="3" />
+                <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3" />
+                <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5" />
+              </svg>
+            )}
+            <span>
+              {dbSync.isSyncing
+                ? isKm
+                  ? 'កំពុងរក្សាទុក…'
+                  : 'Storing…'
+                : !dbUser
+                ? isKm
+                  ? 'ចូល Google & រក្សាទុកទាំងអស់ក្នុង DB'
+                  : 'Sign in & Store All in DB'
+                : isKm
+                ? 'រក្សាទុកសំឡេងទាំងអស់ក្នុង Database'
+                : 'Store All Voices in Database'}
+            </span>
+          </button>
+        </div>
+
         {/* Segmented Tabs: Explore 33 | My voices 0 */}
         <div className="grid grid-cols-2 p-1 rounded-full bg-sunk border border-line/60">
           <button
@@ -1108,11 +1411,15 @@ export const VoicesView: React.FC<{
               setSearchQuery('');
               setLangFilter('all');
               setGenderFilter('all');
-              setAllVoices(getAllSystemVoices());
-              setCustomVoices(getCustomVoices());
-              onShowToast(
-                isKm ? 'បានផ្ទុកបញ្ជីសំឡេងឡើងវិញ' : 'Refreshed voice library'
-              );
+              void loadVoicesFromDatabase({ force: true }).then((voices) => {
+                setAllVoices(voices);
+                setCustomVoices(getCustomVoices());
+                onShowToast(
+                  isKm
+                    ? 'បានផ្ទុកបញ្ជីសំឡេងពី Database ឡើងវិញ'
+                    : 'Refreshed voice library from database'
+                );
+              });
             }}
             title={isKm ? 'ផ្ទុកឡើងវិញ' : 'Refresh'}
             className="w-9 h-9 rounded-full bg-sunk border border-line/70 text-ink-2 hover:text-ink flex items-center justify-center shrink-0 cursor-pointer"
@@ -1353,21 +1660,93 @@ export const VoicesView: React.FC<{
 
                   <button
                     type="button"
+                    disabled={isConnectingMic}
                     onClick={() => void handleToggleMicRecording()}
-                    className={`ctl text-xs cursor-pointer ${
-                      isRecordingMic ? 'ctl-dark' : ''
+                    title={
+                      connectedMicLabel
+                        ? `${isKm ? 'មេក្រូហ្វូន៖' : 'Mic:'} ${connectedMicLabel}`
+                        : isKm
+                        ? 'ភ្ជាប់ និងថតសំឡេងពីមេក្រូហ្វូនឧបករណ៍របស់អ្នក'
+                        : 'Connect and record from your device microphone'
+                    }
+                    className={`ctl text-xs cursor-pointer inline-flex items-center gap-1.5 ${
+                      isRecordingMic
+                        ? 'bg-red-600 text-white border-red-600 hover:bg-red-700'
+                        : ''
                     }`}
                   >
-                    {isRecordingMic
-                      ? isKm
-                        ? `⏹ បញ្ឈប់ការថត (${recordingSeconds}s)`
-                        : `⏹ Stop (${recordingSeconds}s)`
-                      : isKm
-                      ? '🎙️ ថតសំឡេងផ្ទាល់'
-                      : '🎙️ Record Mic'}
+                    {isConnectingMic ? (
+                      <>
+                        <span className="w-2.5 h-2.5 border-2 border-current/30 border-t-current rounded-full animate-spin" />
+                        <span>{isKm ? 'កំពុងភ្ជាប់ Mic…' : 'Connecting Mic…'}</span>
+                      </>
+                    ) : isRecordingMic ? (
+                      <>
+                        <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
+                        <span>
+                          {isKm
+                            ? `⏹ បញ្ឈប់ (${recordingSeconds}s)`
+                            : `⏹ Stop (${recordingSeconds}s)`}
+                        </span>
+                      </>
+                    ) : (
+                      <span>
+                        {isKm ? '🎙️ ភ្ជាប់ & ថត Mic' : '🎙️ Connect & Record Mic'}
+                      </span>
+                    )}
                   </button>
                 </div>
               </div>
+
+              {/* Device Microphone Selector + Live Input Level */}
+              {(micDevices.length > 0 || isRecordingMic || micErrorMsg) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-line/60 text-[11px]">
+                  {micDevices.length > 0 && (
+                    <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                      <span className="text-ink-3 shrink-0">
+                        {isKm ? 'ឧបករណ៍ Mic៖' : 'Device mic:'}
+                      </span>
+                      <select
+                        value={selectedMicDeviceId}
+                        disabled={isRecordingMic}
+                        onChange={(e) => setSelectedMicDeviceId(e.target.value)}
+                        className="min-w-0 max-w-[240px] truncate px-2 py-1 rounded-lg bg-sunk border border-line text-ink focus:outline-none focus:border-ink disabled:opacity-60"
+                      >
+                        {micDevices.map((d, idx) => (
+                          <option key={d.deviceId || idx} value={d.deviceId}>
+                            {d.label ||
+                              (isKm
+                                ? `មេក្រូហ្វូន ${idx + 1}`
+                                : `Microphone ${idx + 1}`)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {isRecordingMic && (
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-red-500 font-medium">
+                        {connectedMicLabel
+                          ? connectedMicLabel.slice(0, 26)
+                          : isKm
+                          ? 'កំពុងភ្ជាប់ Mic…'
+                          : 'Mic live'}
+                      </span>
+                      <div className="w-20 h-2 rounded-full bg-sunk overflow-hidden border border-line/70">
+                        <div
+                          className="h-full bg-emerald-500 transition-[width] duration-75"
+                          style={{ width: `${Math.max(8, micLevel)}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {micErrorMsg && !isRecordingMic && (
+                    <span className="text-red-500">{micErrorMsg}</span>
+                  )}
+                </div>
+              )}
 
               {refAudioDataUrl && (
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-line/60">

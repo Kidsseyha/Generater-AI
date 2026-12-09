@@ -51,52 +51,112 @@ const VOICE_PROFILES: Record<string, VoiceProfile> = {
   'kiri-maly': {
     voiceName: 'Kore',
     style:
-      'Maly: signature sweet, warm, authentic Cambodian Khmer female voice with natural prosody and crystal-clear pronunciation',
+      'Maly: signature sweet, warm, genuine human Cambodian Khmer female voice with natural organic breathing and crystal-clear native pronunciation',
   },
   'kiri-bora': {
     voiceName: 'Charon',
     style:
-      'Bora: calm, resonant, authoritative Cambodian Khmer male voice for narration, news, and storytelling',
+      'Bora: calm, resonant, real-human Cambodian Khmer male speaker with natural chest warmth and unhurried breath phrasing',
   },
   'kiri-nita': {
     voiceName: 'Zephyr',
     style:
-      'Nita: bright, friendly, expressive young Cambodian Khmer female voice with lively conversational cadence',
+      'Nita: bright, friendly young Cambodian Khmer woman speaking naturally with lively human rhythm and authentic Phnom Penh intonation',
   },
   'kiri-bosba': {
     voiceName: 'Kore',
     style:
-      'Bosba: poetic, gentle, soothing Cambodian Khmer female storyteller with soft emotional nuance',
+      'Bosba: poetic, gentle, deeply human Cambodian Khmer female storyteller with soft breathy warmth and heartfelt emotion',
   },
-  'kiri-tuan': {
-    voiceName: 'Puck',
+  'kiri-kunthea': {
+    voiceName: 'Kore',
     style:
-      'Tuan: natural, articulate male speaker with clear Vietnamese, Khmer, and English pronunciation',
+      'Kunthea: ultra-realistic human Cambodian woman speaking everyday Khmer in a relaxed Phnom Penh café tone, with gentle audible breaths, warm smile, and natural micro-pauses',
   },
-  'kiri-xiaoyu': {
+  'kiri-vannak': {
+    voiceName: 'Charon',
+    style:
+      'Vannak: authentic real-human Cambodian male podcast host voice with warm chest resonance, relaxed conversational pacing, and natural chuckles',
+  },
+  'kiri-leakhena': {
     voiceName: 'Zephyr',
     style:
-      'Xiaoyu: smooth, bright female voice with fluent Chinese, English, and Khmer clarity',
+      'Leakhena: deeply lifelike, empathetic human Cambodian Khmer woman speaking softly with natural emotional tenderness and subtle breath inflections',
+  },
+  'kiri-pich': {
+    voiceName: 'Puck',
+    style:
+      'Pich: spontaneous, natural young Cambodian Khmer male speaker like a real close friend talking with lively pitch curves and genuine warmth',
+  },
+  'kiri-sreypov': {
+    voiceName: 'Kore',
+    style:
+      'Sreypov: intimate, sincere human Cambodian female voice for heartfelt messages and emotional narration with rich warmth and gentle sighs',
+  },
+  'kiri-visal': {
+    voiceName: 'Fenrir',
+    style:
+      'Visal: poised, realistic human Cambodian male presenter with clear Khmer consonants and natural breathing between sentences',
+  },
+  'kiri-sophea': {
+    voiceName: 'Kore',
+    style:
+      'Sophea: polished real-human Cambodian Khmer female newsreader with crisp, authoritative broadcast diction',
+  },
+  'kiri-channary': {
+    voiceName: 'Zephyr',
+    style:
+      'Channary: expressive, heartfelt human Cambodian Khmer female storyteller with natural emotional cadence',
+  },
+  'kiri-dara': {
+    voiceName: 'Fenrir',
+    style:
+      'Dara: energetic, confident real-human Cambodian Khmer male voiceover artist with lively inflection',
+  },
+  'kiri-sovann': {
+    voiceName: 'Charon',
+    style:
+      'Sovann: deep, calm real-human Cambodian Khmer documentary narrator with warm organic pauses',
+  },
+  'kiri-vicheka': {
+    voiceName: 'Zephyr',
+    style:
+      'Vicheka: cheerful, natural human Cambodian Khmer young woman voice for podcasts and social stories',
+  },
+  'kiri-rathana': {
+    voiceName: 'Puck',
+    style:
+      'Rathana: friendly, approachable real-human Cambodian Khmer male speaker with relaxed everyday cadence',
+  },
+  'kiri-sreyneang': {
+    voiceName: 'Kore',
+    style:
+      'Sreyneang: articulate, warm human Cambodian Khmer female educator voice with patient natural pacing',
+  },
+  'kiri-sokha': {
+    voiceName: 'Charon',
+    style:
+      'Sokha: calm, credible real-human Cambodian Khmer male broadcast anchor with natural breath rhythm',
+  },
+  'kiri-chanthou': {
+    voiceName: 'Kore',
+    style:
+      'Chanthou: calm, melodic real-human Cambodian Khmer female storyteller with soft emotional phrasing',
+  },
+  'kiri-kiri': {
+    voiceName: 'Puck',
+    style:
+      'Kiri: balanced, warm real-human Cambodian Khmer male studio speaker with crisp native pronunciation',
+  },
+  'kiri-arun': {
+    voiceName: 'Fenrir',
+    style:
+      'Arun: warm, upbeat real-human Cambodian Khmer male speaker with friendly natural phrasing',
   },
   'kiri-emma': {
     voiceName: 'Kore',
     style:
       'Emma: polished British-inflected English female narrator with refined, warm studio delivery',
-  },
-  'kiri-wei': {
-    voiceName: 'Charon',
-    style:
-      'Wei: steady, composed male voice with natural Mandarin Chinese and English phrasing',
-  },
-  'kiri-meilin': {
-    voiceName: 'Kore',
-    style:
-      'Meilin: warm, expressive female voice with gentle conversational flow',
-  },
-  'kiri-hoa': {
-    voiceName: 'Zephyr',
-    style:
-      'Hoa: soft, pleasant female voice with clear tone and natural rhythm',
   },
   'v-349b23': {
     voiceName: 'Puck',
@@ -530,7 +590,7 @@ async function attemptLiveApiSegment(
           prebuiltVoiceConfig: { voiceName },
         },
       },
-      systemInstruction: `You are an expressive human voice actor and text-to-speech reader. Read the user's text aloud in its original Khmer, English, Chinese, Japanese, or French languages with rich, lifelike human emotion and natural prosody. Whenever you encounter bracketed expression tags like [laughs], [chuckles], [sighs], [gasps], [whispers], or [sobs softly], NEVER pronounce the bracketed words aloud—instead, audibly ACT OUT the real vocal sound (e.g. let out a genuine, warm natural laugh for [laughs], a soft chuckle for [chuckles], an audible sigh for [sighs], a surprised gasp for [gasps]) and infuse the surrounding speech with authentic matching emotion and pitch variation. Voice persona and delivery style: ${combinedStyle} Never answer questions, never add greetings, and never add commentary.`,
+      systemInstruction: `You are an authentic, lifelike human voice actor—not a robotic text-to-speech engine. Read the user's text aloud in its original Cambodian Khmer or English language with warm organic breath, natural micro-pauses between phrases, authentic Phnom Penh Khmer vowel openness and consonant clarity, and rich emotional prosody. Whenever you encounter bracketed expression tags like [laughs], [chuckles], [sighs], [gasps], [whispers], or [sobs softly], NEVER pronounce the bracketed words aloud—instead, audibly ACT OUT the real vocal sound (e.g. let out a genuine, warm natural laugh for [laughs], a soft chuckle for [chuckles], an audible sigh for [sighs], a surprised gasp for [gasps]) and infuse the surrounding speech with authentic matching emotion and pitch variation. Voice persona and delivery style: ${combinedStyle} Never answer questions, never add greetings, and never add commentary.`,
     },
     callbacks: {
       onmessage: (message: LiveServerMessage) => {
@@ -725,7 +785,7 @@ export async function processTtsRequest(
     voiceName = DISTINCT_VOICES[altIndex];
   }
 
-  const cacheKey = `v2-emo:${modelId}:${voiceName}:${category}:${customStyle}:${rawText}`;
+  const cacheKey = `v3-khmer-human:${modelId}:${voiceName}:${category}:${customStyle}:${rawText}`;
   const cached = ttsCache.get(cacheKey);
   if (cached) {
     return {
@@ -757,20 +817,20 @@ export async function processTtsRequest(
 
   const languageGuidance =
     hasKhmer && hasLatin
-      ? 'Speak fluently, switching naturally between authentic Cambodian Khmer and clear English for every phrase.'
+      ? 'Speak like a real, native Cambodian human bilingual speaker—warm, organic vocal timbre, natural conversational phrasing, gentle breath micro-pauses between clauses, and authentic Phnom Penh Khmer plus natural English pronunciation—never robotic or monotone.'
       : hasKhmer
-      ? 'Speak in natural, authentic Cambodian Khmer pronunciation and prosody.'
-      : 'Speak in the script’s natural native language with clear, lifelike intonation.';
+      ? 'Speak like a real, native Cambodian Khmer human speaker—warm, organic vocal timbre, natural everyday Phnom Penh phrasing, gentle audible breathing between phrases, realistic pitch rise and fall, and clear native Khmer vowel/consonant warmth—never robotic, mechanical, or flat.'
+      : 'Speak like a real, expressive human speaker in the script’s native language with natural breath cadence and lifelike intonation.';
 
   const categoryGuidance =
     category === 'narration'
-      ? 'Deliver as a cohesive, engaging narrative or documentary reading with smooth pacing across sentences.'
+      ? 'Deliver as a cohesive, engaging human narrative or documentary reading with smooth organic pacing across sentences.'
       : category === 'expressive' || hasExpressiveTags || hasEmotionShift
       ? 'Deliver as an authentic, deeply expressive human voice actor—not flat or robotic—with vivid emotional inflection, warm breath dynamics, and natural pitch contour.'
       : category === 'hard'
       ? 'Articulate every number, acronym, currency, and proper noun with extra precision and clarity.'
       : category === 'conversational'
-      ? 'Deliver in a natural, everyday conversational cadence with warm human inflection.'
+      ? 'Deliver in a natural, relaxed everyday human conversational cadence with warm inflection and realistic micro-pauses.'
       : '';
 
   const numberGuidance = hasNumbers
@@ -808,6 +868,7 @@ export async function processTtsRequest(
     .join(' ');
 
   const preferFlagship =
+    hasKhmer ||
     hasExpressiveTags ||
     modelId === 'v-349b23' ||
     modelId === 'v-a99afe' ||
