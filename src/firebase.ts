@@ -1,11 +1,9 @@
 import { initializeApp } from 'firebase/app';
-import { getAnalytics, isSupported as isAnalyticsSupported } from 'firebase/analytics';
 import {
   getAuth,
   GoogleAuthProvider,
   browserPopupRedirectResolver,
   signInWithPopup,
-  signInWithRedirect,
   getRedirectResult,
   signOut,
   onAuthStateChanged,
@@ -17,7 +15,6 @@ import {
   collection,
   doc,
   getDoc,
-  getDocFromServer,
   getDocs,
   setDoc,
   updateDoc,
@@ -52,18 +49,6 @@ export const googleProvider = new GoogleAuthProvider();
 googleProvider.addScope('profile');
 googleProvider.addScope('email');
 googleProvider.setCustomParameters({ prompt: 'select_account' });
-
-if (typeof window !== 'undefined') {
-  isAnalyticsSupported()
-    .then((supported) => {
-      if (supported) {
-        getAnalytics(vocalAiApp);
-      }
-    })
-    .catch(() => {
-      // ignore analytics init errors in restricted environments
-    });
-}
 
 // Probe which Firebase project (vocal-ai-1d7d4 vs provisioned applet project)
 // has Google Sign-In enabled AND authorizes the current window.location.hostname.
@@ -197,17 +182,6 @@ export function handleFirestoreError(
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
 }
-
-async function testConnection(): Promise<void> {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    }
-  }
-}
-void testConnection();
 
 export interface UserProfileRecord {
   uid: string;

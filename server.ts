@@ -4,7 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import healthHandler from './api/health.ts';
 import { processTtsRequest } from './api/tts.ts';
-import { processScriptRequest } from './api/script.ts';
+import { processScriptRequest, streamScriptRequest } from './api/script.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -26,7 +26,27 @@ async function startServer() {
   });
 
   app.post('/api/script', async (req, res) => {
-    const { status, payload } = await processScriptRequest(req.body ?? {});
+    const body = req.body ?? {};
+    if (body.stream === true) {
+      res.status(200);
+      res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders?.();
+      try {
+        await streamScriptRequest(body, (ev) => {
+          if (!res.writableEnded) {
+            res.write(`${JSON.stringify(ev)}\n`);
+          }
+        });
+      } finally {
+        if (!res.writableEnded) {
+          res.end();
+        }
+      }
+      return;
+    }
+    const { status, payload } = await processScriptRequest(body);
     res.status(status).json(payload);
   });
 

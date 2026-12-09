@@ -186,27 +186,32 @@ const VOICE_PROFILES: Record<string, VoiceProfile> = {
   },
   'v-f8e1b9': {
     voiceName: 'Fenrir',
-    style: 'Polished commercial voiceover talent, rich and composed',
+    style:
+      'Polished real-human voiceover talent, warm chest resonance and natural breath rhythm',
   },
   'v-ee3547': {
     voiceName: 'Charon',
-    style: 'Neutral, brisk documentary reader with minimal flourish',
+    style:
+      'Warm, thoughtful human documentary storyteller speaking naturally with organic breath pauses',
   },
   'v-a285ac': {
     voiceName: 'Puck',
-    style: 'Straightforward, even-toned informational speech synthesizer',
+    style:
+      'Relaxed, genuine everyday human speaker with natural phrasing and conversational warmth',
   },
   'v-cbbbda': {
     voiceName: 'Kore',
-    style: 'Steady, earnest community speaker reading carefully',
+    style: 'Warm, earnest real-human speaker with gentle natural inflection',
   },
   'v-dc6a6d': {
     voiceName: 'Fenrir',
-    style: 'Low, dry, deadpan speaker with unhurried cadence',
+    style:
+      'Deep, calm, grounded human male speaker with intimate close-mic warmth and unhurried breath cadence',
   },
   'v-14b4e1': {
     voiceName: 'Charon',
-    style: 'Deliberate, theatrical narrator with pronounced pauses',
+    style:
+      'Expressive, soulful human stage actor with rich emotional pauses and natural vocal texture',
   },
 };
 
@@ -218,13 +223,20 @@ const DISTINCT_VOICES: Array<'Kore' | 'Zephyr' | 'Puck' | 'Charon' | 'Fenrir'> =
   'Fenrir',
 ];
 
+let cachedTtsAiClient: GoogleGenAI | null = null;
+let cachedTtsApiKey: string | undefined = undefined;
+
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey =
     process.env.GEMINI_API_KEY ||
     process.env.VITE_GEMINI_API_KEY ||
     process.env.GOOGLE_API_KEY;
   if (!apiKey) return null;
-  return new GoogleGenAI({
+  if (cachedTtsAiClient && cachedTtsApiKey === apiKey) {
+    return cachedTtsAiClient;
+  }
+  cachedTtsApiKey = apiKey;
+  cachedTtsAiClient = new GoogleGenAI({
     apiKey,
     apiVersion: 'v1beta',
     httpOptions: {
@@ -233,6 +245,7 @@ function getGeminiClient(): GoogleGenAI | null {
       },
     },
   });
+  return cachedTtsAiClient;
 }
 
 function containsKhmer(text: string): boolean {
@@ -258,142 +271,115 @@ function normalizeExpressiveMarkup(input: string): {
   let hasEmotionShift = false;
   const extractedCues: string[] = [];
 
-  const text = input
+  let text = input
     .replace(/\[laughs?\]|\[laughing\]|\[haha+\]|<laugh>/gi, () => {
       hasExpressiveTags = true;
       hasLaugh = true;
       hasEmotionShift = true;
-      extractedCues.push(
-        'perform a genuine, natural human laugh or joyful chuckle aloud at the [laughs] cue and speak with a warm, smiling, genuinely happy emotional voice'
-      );
-      return '[laughs]';
+      extractedCues.push('genuine warm human laughter with smiling vocal inflection');
+      return ' <laugh> ';
     })
     .replace(/\[chuckles?\]|\[giggles?\]/gi, () => {
       hasExpressiveTags = true;
       hasLaugh = true;
       hasEmotionShift = true;
-      extractedCues.push(
-        'let out a light, genuine amused chuckle at the [chuckles] cue with playful warmth in the voice'
-      );
-      return '[chuckles]';
+      extractedCues.push('light, genuine amused chuckle with playful warmth');
+      return ' <laugh> ';
     })
-    .replace(/\[sighs?\]/gi, () => {
+    .replace(/\[sighs?\]|\[breaths?|breathes?\]|<breath>/gi, () => {
       hasExpressiveTags = true;
       hasEmotionShift = true;
-      extractedCues.push(
-        'perform a soft, audible emotional sigh at the [sighs] cue with heartfelt, reflective vocal tone'
-      );
-      return '[sighs]';
-    })
-    .replace(/\[breaths?|breathes?\]|<breath>/gi, () => {
-      hasExpressiveTags = true;
-      extractedCues.push('take an audible natural breath pause');
-      return '[sighs]';
+      extractedCues.push('soft audible human breath and reflective sigh');
+      return ' <breath> ';
     })
     .replace(/\[gasps?\]|<gasp>/gi, () => {
       hasExpressiveTags = true;
       hasEmotionShift = true;
-      extractedCues.push(
-        'perform a realistic surprised gasp of breath at the [gasps] cue with genuine astonishment'
-      );
-      return '[gasps]';
+      extractedCues.push('audible surprised gasp with genuine emotional energy');
+      return ' <gasp> ';
     })
     .replace(/\[(?:cries|crying|sobs?)\]/gi, () => {
       hasExpressiveTags = true;
       hasEmotionShift = true;
-      extractedCues.push(
-        'deliver with deeply moved, trembling, sorrowful human emotion and tearful warmth'
-      );
-      return '[sobs softly]';
+      extractedCues.push('deeply moved, tender, emotional human voice');
+      return ' <breath> ';
     })
     .replace(/\[(?:excited|excitedly|happy|joyful)\]/gi, () => {
       hasExpressiveTags = true;
       hasEmotionShift = true;
-      extractedCues.push(
-        'speak with bright, enthusiastic, heartfelt joy and expressive pitch energy'
-      );
+      extractedCues.push('bright, enthusiastic, joyful energy');
       return '';
     })
     .replace(/\[(?:sad|sadly)\]/gi, () => {
       hasExpressiveTags = true;
       hasEmotionShift = true;
-      extractedCues.push(
-        'speak with tender, melancholic sadness, softer volume, and gentle emotional pacing'
-      );
-      return '';
+      extractedCues.push('tender, melancholic softness and gentle slow phrasing');
+      return ' <breath> ';
     })
     .replace(/\[(?:angry|frustrated)\]/gi, () => {
       hasExpressiveTags = true;
       hasEmotionShift = true;
-      extractedCues.push(
-        'speak with intense, passionate emotional weight and strong vocal emphasis'
-      );
+      extractedCues.push('passionate emotional weight and firm emphasis');
       return '';
     })
     .replace(/\[(?:surprised|amazed)\]/gi, () => {
       hasExpressiveTags = true;
       hasEmotionShift = true;
-      extractedCues.push(
-        'speak with wide-eyed, animated surprise and expressive rising intonation'
-      );
-      return '';
+      extractedCues.push('animated surprise and rising human intonation');
+      return ' <gasp> ';
     })
     .replace(/\[whisper(?:s|ing)?\]/gi, () => {
       hasExpressiveTags = true;
       hasWhisper = true;
       hasEmotionShift = true;
-      return '[whispers]';
+      extractedCues.push('soft, intimate, close-mic breathy whisper');
+      return ' <breath> ';
     })
     .replace(/<whisper>([\s\S]*?)<\/whisper>/gi, (_m, inner: string) => {
       hasExpressiveTags = true;
       hasWhisper = true;
       hasEmotionShift = true;
-      extractedCues.push(
-        'shift into a soft, intimate, breathy whisper on the whispered phrase'
-      );
-      return `[whispers] ${inner.trim()}`;
+      extractedCues.push('intimate, soft, breathy close-mic whisper');
+      return `<whisper>${inner.trim()}</whisper>`;
     })
     .replace(/<laugh>([\s\S]*?)<\/laugh>/gi, (_m, inner: string) => {
       hasExpressiveTags = true;
       hasLaugh = true;
       hasEmotionShift = true;
-      extractedCues.push(
-        'speak while laughing warmly with genuine amusement and smiling vocal tone'
-      );
-      return `[laughs] ${inner.trim()}`;
+      extractedCues.push('speaking while smiling and chuckling warmly');
+      return `<laugh> ${inner.trim()}`;
     })
     .replace(/<([a-zA-Z_-]+)>([\s\S]*?)<\/\1>/g, (_full, tag: string, inner: string) => {
       const lower = tag.toLowerCase();
+      if (lower === 'whisper') return `<whisper>${inner.trim()}</whisper>`;
       hasExpressiveTags = true;
       hasEmotionShift = true;
-      extractedCues.push(
-        `express genuine ${lower.replace(/[_-]+/g, ' ')} emotion naturally in the voice`
-      );
+      extractedCues.push(`genuine ${lower.replace(/[_-]+/g, ' ')} emotion`);
       return inner.trim();
     })
-    .replace(/\[([a-zA-Z_-]+)\]/g, (full, tag: string) => {
+    .replace(/\[([a-zA-Z_-]+)\]/g, (_full, tag: string) => {
       const lower = tag.toLowerCase();
-      if (
-        lower === 'laughs' ||
-        lower === 'chuckles' ||
-        lower === 'sighs' ||
-        lower === 'gasps' ||
-        lower === 'whispers' ||
-        lower === 'sobs softly'
-      ) {
-        hasExpressiveTags = true;
-        return full;
-      }
       hasExpressiveTags = true;
       hasEmotionShift = true;
-      extractedCues.push(
-        `perform expressive vocal emotion: ${lower.replace(/[_-]+/g, ' ')}`
-      );
-      return full;
+      extractedCues.push(`natural ${lower.replace(/[_-]+/g, ' ')} emotion`);
+      return ' <breath> ';
     });
+
+  // Add subtle natural human breath pause between long sentences when none exists
+  if (!text.includes('<breath>') && text.length > 95) {
+    let addedBreath = false;
+    text = text.replace(/([។៕.!?])\s+(?=[^\s])/g, (match, punct: string) => {
+      if (!addedBreath) {
+        addedBreath = true;
+        return `${punct} <breath> `;
+      }
+      return match;
+    });
+  }
 
   const normalizedText = text.replace(/[ \t]+/g, ' ').trim();
   const cleanSpeechText = normalizedText
+    .replace(/<\/?(?:laugh|breath|gasp|whisper)>/gi, '')
     .replace(/\[[^\]]+\]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
@@ -510,6 +496,34 @@ function extractPcmFromWav(wavBuf: Buffer): ParsedWavPcm {
   };
 }
 
+function applySmoothEdgeFades16Bit(
+  pcmBuf: Buffer,
+  sampleRate: number,
+  numChannels: number
+): Buffer {
+  const out = Buffer.from(pcmBuf);
+  const totalFrames = Math.floor(out.length / (2 * numChannels));
+  const fadeFrames = Math.min(Math.floor(totalFrames / 8), Math.floor(sampleRate * 0.008));
+  if (fadeFrames <= 0) return out;
+
+  for (let f = 0; f < fadeFrames; f++) {
+    const gainIn = f / fadeFrames;
+    const gainOut = (fadeFrames - 1 - f) / fadeFrames;
+    const endFrame = totalFrames - fadeFrames + f;
+    for (let ch = 0; ch < numChannels; ch++) {
+      const inIdx = (f * numChannels + ch) * 2;
+      const outIdx = (endFrame * numChannels + ch) * 2;
+      if (inIdx + 1 < out.length) {
+        out.writeInt16LE(Math.round(out.readInt16LE(inIdx) * gainIn), inIdx);
+      }
+      if (outIdx + 1 < out.length) {
+        out.writeInt16LE(Math.round(out.readInt16LE(outIdx) * gainOut), outIdx);
+      }
+    }
+  }
+  return out;
+}
+
 function buildWavFromPcmBuffers(
   pcmChunks: Buffer[],
   sampleRate = 24000,
@@ -518,7 +532,7 @@ function buildWavFromPcmBuffers(
   insertSilenceGap = true
 ): Buffer {
   const bytesPerSample = Math.max(1, bitsPerSample / 8);
-  const pauseSamples = insertSilenceGap ? Math.floor(sampleRate * 0.14) : 0;
+  const pauseSamples = insertSilenceGap ? Math.floor(sampleRate * 0.07) : 0;
   const pauseBytes =
     pauseSamples > 0
       ? Buffer.alloc(pauseSamples * numChannels * bytesPerSample, 0)
@@ -527,7 +541,11 @@ function buildWavFromPcmBuffers(
   const interleaved: Buffer[] = [];
   pcmChunks.forEach((chunk, idx) => {
     if (chunk.length > 0) {
-      interleaved.push(chunk);
+      const smoothed =
+        bitsPerSample === 16
+          ? applySmoothEdgeFades16Bit(chunk, sampleRate, numChannels)
+          : chunk;
+      interleaved.push(smoothed);
       if (pauseBytes && idx < pcmChunks.length - 1) {
         interleaved.push(pauseBytes);
       }
@@ -602,7 +620,7 @@ async function attemptLiveApiSegment(
               if (pcmChunks.length > 0) {
                 doneResolve?.();
               }
-            }, 1800);
+            }, 650);
           }
         }
         if (message.serverContent?.turnComplete) {
@@ -631,7 +649,7 @@ async function attemptLiveApiSegment(
 
     await Promise.race([
       turnCompletePromise,
-      new Promise<void>((resolve) => setTimeout(resolve, 24000)),
+      new Promise<void>((resolve) => setTimeout(resolve, 12000)),
     ]);
   } finally {
     clearIdle();
@@ -645,15 +663,29 @@ async function attemptLiveApiSegment(
   return Buffer.concat(pcmChunks);
 }
 
+function formatSegmentForLiveApi(segText: string): string {
+  return segText
+    .replace(/<laugh>/gi, '[laughs]')
+    .replace(/<\/laugh>/gi, '')
+    .replace(/<breath>/gi, ', ')
+    .replace(/<\/breath>/gi, '')
+    .replace(/<gasp>/gi, '[gasps]')
+    .replace(/<\/gasp>/gi, '')
+    .replace(/<whisper>([\s\S]*?)<\/whisper>/gi, '[whispers] $1')
+    .replace(/<\/?[a-zA-Z_-]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 async function synthesizeSegmentViaLiveApi(
   liveAi: GoogleGenAI,
   segText: string,
   voiceName: string,
   combinedStyle: string
 ): Promise<ParsedWavPcm> {
-  const sanitized = segText.replace(/[<>]/g, ' ').replace(/\s+/g, ' ').trim() || segText;
+  const sanitized = formatSegmentForLiveApi(segText) || segText;
 
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const pcm = await attemptLiveApiSegment(
         liveAi,
@@ -671,7 +703,7 @@ async function synthesizeSegmentViaLiveApi(
         };
       }
     } catch (err) {
-      if (attempt === 2) throw err;
+      if (attempt === 1) throw err;
     }
   }
 
@@ -785,7 +817,7 @@ export async function processTtsRequest(
     voiceName = DISTINCT_VOICES[altIndex];
   }
 
-  const cacheKey = `v3-khmer-human:${modelId}:${voiceName}:${category}:${customStyle}:${rawText}`;
+  const cacheKey = `v4-real-human:${modelId}:${voiceName}:${category}:${customStyle}:${rawText}`;
   const cached = ttsCache.get(cacheKey);
   if (cached) {
     return {
@@ -804,10 +836,8 @@ export async function processTtsRequest(
   const {
     text: processedText,
     cleanSpeechText,
-    hasExpressiveTags,
     hasWhisper,
     hasLaugh,
-    hasEmotionShift,
     extractedCues,
   } = normalizeExpressiveMarkup(rawText);
 
@@ -815,73 +845,45 @@ export async function processTtsRequest(
   const hasLatin = containsLatin(rawText);
   const hasNumbers = /[0-9០-៩]/.test(rawText);
 
-  const languageGuidance =
+  const acousticPersona =
     hasKhmer && hasLatin
-      ? 'Speak like a real, native Cambodian human bilingual speaker—warm, organic vocal timbre, natural conversational phrasing, gentle breath micro-pauses between clauses, and authentic Phnom Penh Khmer plus natural English pronunciation—never robotic or monotone.'
+      ? 'Authentic human Cambodian bilingual speaker talking naturally into a warm studio condenser microphone with organic breath, relaxed conversational rhythm, and zero robotic monotone'
       : hasKhmer
-      ? 'Speak like a real, native Cambodian Khmer human speaker—warm, organic vocal timbre, natural everyday Phnom Penh phrasing, gentle audible breathing between phrases, realistic pitch rise and fall, and clear native Khmer vowel/consonant warmth—never robotic, mechanical, or flat.'
-      : 'Speak like a real, expressive human speaker in the script’s native language with natural breath cadence and lifelike intonation.';
+      ? 'Authentic real-human Cambodian Khmer native speaker in an intimate quiet room—warm chest resonance, natural Phnom Penh vowel flow, gentle subtle breathing between thoughts, genuine emotional rise and fall, zero synthetic or robotic cadence'
+      : 'Authentic real-human speaker talking naturally into a warm close-mic studio room with organic breath pacing, emotional warmth, and zero synthetic cadence';
 
-  const categoryGuidance =
+  const categoryActing =
     category === 'narration'
-      ? 'Deliver as a cohesive, engaging human narrative or documentary reading with smooth organic pacing across sentences.'
-      : category === 'expressive' || hasExpressiveTags || hasEmotionShift
-      ? 'Deliver as an authentic, deeply expressive human voice actor—not flat or robotic—with vivid emotional inflection, warm breath dynamics, and natural pitch contour.'
+      ? 'Engaging, unhurried human storyteller flow'
+      : category === 'expressive' || hasLaugh || hasWhisper
+      ? 'Deeply expressive, heartfelt human acting with natural vocal dynamics'
       : category === 'hard'
-      ? 'Articulate every number, acronym, currency, and proper noun with extra precision and clarity.'
-      : category === 'conversational'
-      ? 'Deliver in a natural, relaxed everyday human conversational cadence with warm inflection and realistic micro-pauses.'
-      : '';
+      ? 'Clear, confident human presenter articulating every number and term naturally'
+      : 'Relaxed, genuine everyday human conversation';
 
-  const numberGuidance = hasNumbers
-    ? 'Pronounce all numbers, quantities, and units clearly in spoken form.'
-    : '';
-
-  const laughNote = hasLaugh
-    ? 'IMPORTANT PERFORMANCE DIRECTION: When [laughs] or [chuckles] appears in the text, actually vocalize a genuine, warm, breathy human laugh or joyful chuckle at that exact moment—do NOT read the word "laughs" or "chuckles" aloud—and let a genuine smile and cheerful emotional energy carry into the surrounding words.'
-    : '';
-
-  const whisperNote = hasWhisper
-    ? 'Read whispered segments softly in an intimate, hushed, gentle whisper tone without saying the word "whispers".'
-    : '';
-
+  const numberGuidance = hasNumbers ? 'Speak numbers smoothly as natural words.' : '';
+  const laughNote = hasLaugh ? 'Let out warm genuine laughter at <laugh> cues.' : '';
+  const whisperNote = hasWhisper ? 'Speak <whisper> parts softly and intimately.' : '';
   const cueNote =
-    extractedCues.length > 0
-      ? `Vocal emotion & acting cues (perform audibly, never speak tag labels): ${extractedCues.join('; ')}.`
-      : '';
-
-  const verbatimInstruction =
-    'Read all spoken words verbatim from start to finish without omitting, summarizing, or answering, while acting out any bracketed emotional cues naturally.';
+    extractedCues.length > 0 ? `Emotion: ${extractedCues.slice(0, 3).join(', ')}.` : '';
 
   const combinedStyle = [
     profile.style,
-    customStyle ? `Sentence tone: ${customStyle}.` : '',
-    categoryGuidance,
-    languageGuidance,
+    customStyle,
+    acousticPersona,
+    categoryActing,
     numberGuidance,
     laughNote,
     whisperNote,
     cueNote,
-    verbatimInstruction,
   ]
     .filter(Boolean)
-    .join(' ');
+    .join('. ');
 
-  const preferFlagship =
-    hasKhmer ||
-    hasExpressiveTags ||
-    modelId === 'v-349b23' ||
-    modelId === 'v-a99afe' ||
-    modelId === 'ella';
+  const primaryUnaryModel = 'gemini-3.8-flash-tts';
+  const secondaryUnaryModel = 'gemini-3.8-flash-lite-tts';
 
-  const primaryUnaryModel = preferFlagship
-    ? 'gemini-3.8-flash-tts'
-    : 'gemini-3.8-flash-lite-tts';
-  const secondaryUnaryModel = preferFlagship
-    ? 'gemini-3.8-flash-lite-tts'
-    : 'gemini-3.8-flash-tts';
-
-  const segments = splitTextIntoTtsSegments(processedText, 240);
+  const segments = splitTextIntoTtsSegments(processedText, 760);
   let activeModelUsed: string = primaryUnaryModel;
 
   const synthesizeSingleSegment = async (segText: string): Promise<ParsedWavPcm[]> => {
@@ -933,7 +935,7 @@ export async function processTtsRequest(
         const status = (err as { status?: number })?.status;
         const msg = err instanceof Error ? err.message : String(err);
         if (status === 429 || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('"code":429')) {
-          modelCooldownUntil[candidateModel] = Date.now() + 60 * 60 * 1000;
+          modelCooldownUntil[candidateModel] = Date.now() + 90 * 1000;
           continue;
         }
         throw err;

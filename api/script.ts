@@ -19,6 +19,7 @@ export interface ScriptRequestBody {
   currentText?: string;
   scriptType?: ScriptType;
   scriptTypeInfo?: ScriptTypeInfo;
+  stream?: boolean;
 }
 
 interface VercelLikeRequest extends IncomingMessage {
@@ -30,13 +31,20 @@ interface VercelLikeResponse extends ServerResponse {
   json?: (body: unknown) => void;
 }
 
+let cachedAiClient: GoogleGenAI | null = null;
+let cachedApiKey: string | undefined = undefined;
+
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey =
     process.env.GEMINI_API_KEY ||
     process.env.VITE_GEMINI_API_KEY ||
     process.env.GOOGLE_API_KEY;
   if (!apiKey) return null;
-  return new GoogleGenAI({
+  if (cachedAiClient && cachedApiKey === apiKey) {
+    return cachedAiClient;
+  }
+  cachedApiKey = apiKey;
+  cachedAiClient = new GoogleGenAI({
     apiKey,
     httpOptions: {
       headers: {
@@ -44,6 +52,7 @@ function getGeminiClient(): GoogleGenAI | null {
       },
     },
   });
+  return cachedAiClient;
 }
 
 const SCRIPT_THEMES_BY_TYPE: Record<ScriptType, string[]> = {
@@ -84,20 +93,7 @@ const SCRIPT_INSTRUCTIONS_BY_TYPE: Record<ScriptType, string> = {
     'Genre: Storytelling / Narration (និទានរឿង). Sound vivid, immersive, and captivating like an audiobook narrator setting a rich scene. Optionally include 1 fitting narrative cue like [sighs] or [gasps].',
 };
 
-export async function processScriptRequest(
-  body: ScriptRequestBody
-): Promise<{ status: number; payload: Record<string, unknown> }> {
-  const ai = getGeminiClient();
-  if (!ai) {
-    return {
-      status: 503,
-      payload: {
-        error:
-          'GEMINI_API_KEY is not configured. Add GEMINI_API_KEY in your environment variables to generate real scripts.',
-      },
-    };
-  }
-
+function buildPromptAndConfig(body: ScriptRequestBody) {
   const lang = body?.lang === 'km' || body?.lang === 'en' ? body.lang : 'all';
   const scriptType: ScriptType =
     body?.scriptType === 'emotional' ||
@@ -124,29 +120,25 @@ export async function processScriptRequest(
 
   const languageRequirement =
     lang === 'km'
-      ? 'Write the entire script in natural, authentic everyday Cambodian Khmer (អក្សរខ្មែរ).'
+      ? 'Language: natural everyday Cambodian Khmer (អក្សរខ្មែរ).'
       : lang === 'en'
-      ? 'Write the entire script in natural, expressive spoken English.'
-      : 'Write the script primarily in natural, authentic Cambodian Khmer (អក្សរខ្មែរ), optionally blending 1-2 short everyday English phrases if natural.';
+      ? 'Language: natural spoken English.'
+      : 'Language: primarily natural Cambodian Khmer (អក្សរខ្មែរ), optionally 1-2 brief English words if natural.';
 
   const avoidRepeatNote = currentText
-    ? `Do NOT repeat or closely paraphrase this previous text: "${currentText.slice(0, 180)}".`
+    ? `Avoid repeating: "${currentText.slice(0, 120)}".`
     : '';
 
-  const systemInstruction = [
-    'You are an expert voiceover scriptwriter.',
-    'Always strictly follow the requested script type and genre.',
-    'Write 2 to 3 natural spoken sentences (around 25 to 60 words) ready to be read aloud by a voice actor.',
-    'Output ONLY the spoken script text itself — no quotation marks, no speaker labels, no markdown, no URLs or citations inside the spoken text, and no explanations.',
-  ].join(' ');
+  const systemInstruction =
+    'Expert voiceover scriptwriter. Follow the requested genre. Output ONLY 2-3 natural spoken sentences (25-55 words) ready to read aloud—no quotes, labels, markdown, or URLs.';
 
   const prompt = [
-    typeLabel ? `Selected Script Type from user: ${typeLabel}.` : '',
+    typeLabel ? `Type: ${typeLabel}.` : '',
     SCRIPT_INSTRUCTIONS_BY_TYPE[scriptType],
-    extraGuidance ? `Additional script-type guidance: ${extraGuidance}` : '',
-    `Topic / focus: ${theme}.`,
+    extraGuidance ? `Style: ${extraGuidance}` : '',
+    `Topic: ${theme}.`,
     scriptType === 'news'
-      ? 'Use current real-world news information from search results to write an accurate, timely short news report.'
+      ? 'Use current grounded news search facts for an accurate timely report.'
       : '',
     languageRequirement,
     avoidRepeatNote,
@@ -154,23 +146,195 @@ export async function processScriptRequest(
     .filter(Boolean)
     .join('\n');
 
-  const modelsToTry = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
+  const modelsToTry =
+    scriptType === 'news'
+      ? (['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const)
+      : (['gemini-3.1-flash-lite', 'gemini-4-hydrogen'] as const);
+
+  return { scriptType, systemInstruction, prompt, modelsToTry };
+}
+
+function cleanScriptText(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^["'“”«»]+|["'“”«»]+$/g, '')
+    .replace(/\*\*|__/g, '')
+    .trim();
+}
+
+const scriptModelCooldownUntil: Record<string, number> = {};
+
+function isQuotaError(err: unknown): boolean {
+  const status = (err as { status?: number })?.status;
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    status === 429 ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('"code":429')
+  );
+}
+
+export type ScriptStreamEvent =
+  | { type: 'chunk'; text: string }
+  | {
+      type: 'done';
+      script: string;
+      scriptType: ScriptType;
+      sources: { uri: string; title: string }[];
+      model: string;
+    }
+  | { type: 'error'; error: string; status: number };
+
+export async function streamScriptRequest(
+  body: ScriptRequestBody,
+  onEvent: (event: ScriptStreamEvent) => void
+): Promise<void> {
+  const ai = getGeminiClient();
+  if (!ai) {
+    onEvent({
+      type: 'error',
+      status: 503,
+      error:
+        'GEMINI_API_KEY is not configured. Add GEMINI_API_KEY in your environment variables to generate real scripts.',
+    });
+    return;
+  }
+
+  const { scriptType, systemInstruction, prompt, modelsToTry } =
+    buildPromptAndConfig(body);
   let lastError: unknown = null;
 
-  for (const model of modelsToTry) {
+  const now = Date.now();
+  const activeModels = modelsToTry.filter(
+    (m) => (scriptModelCooldownUntil[m] ?? 0) <= now
+  );
+  const candidates = activeModels.length > 0 ? activeModels : [...modelsToTry];
+
+  for (const model of candidates) {
+    const isGemini4 = model.startsWith('gemini-4');
+    const attemptWithSearch = scriptType === 'news' && isGemini4;
+
+    const runStream = async (withSearch: boolean) => {
+      const config: Record<string, unknown> = {
+        systemInstruction,
+        maxOutputTokens: withSearch ? 640 : 320,
+        thinkingConfig: {
+          thinkingLevel: isGemini4 ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL,
+        },
+      };
+      if (withSearch) {
+        config.tools = [{ googleSearch: {} }];
+      }
+      return ai.models.generateContentStream({
+        model,
+        contents: prompt,
+        config,
+      });
+    };
+
+    try {
+      let responseStream;
+      try {
+        responseStream = await runStream(attemptWithSearch);
+      } catch (searchErr) {
+        if (attemptWithSearch && !isQuotaError(searchErr)) {
+          responseStream = await runStream(false);
+        } else {
+          throw searchErr;
+        }
+      }
+
+      let fullRaw = '';
+      let sources: { uri: string; title: string }[] = [];
+
+      for await (const chunk of responseStream) {
+        const piece = chunk.text ?? '';
+        if (piece) {
+          fullRaw += piece;
+          onEvent({ type: 'chunk', text: cleanScriptText(fullRaw) });
+        }
+        const groundingChunks =
+          chunk.candidates?.[0]?.groundingMetadata?.groundingChunks;
+        if (Array.isArray(groundingChunks) && groundingChunks.length > 0) {
+          sources = groundingChunks
+            .map((c) => {
+              const web = (c as { web?: { uri?: string; title?: string } })?.web;
+              if (!web?.uri) return null;
+              return { uri: web.uri, title: web.title || web.uri };
+            })
+            .filter((s): s is { uri: string; title: string } => s !== null)
+            .slice(0, 3);
+        }
+      }
+
+      const finalScript = cleanScriptText(fullRaw);
+      if (finalScript.length >= 8) {
+        onEvent({
+          type: 'done',
+          script: finalScript.slice(0, 2800),
+          scriptType,
+          sources,
+          model,
+        });
+        return;
+      }
+    } catch (err: unknown) {
+      lastError = err;
+      if (isQuotaError(err)) {
+        scriptModelCooldownUntil[model] = Date.now() + 90 * 1000;
+        continue;
+      }
+      break;
+    }
+  }
+
+  const errMsg =
+    lastError instanceof Error
+      ? lastError.message
+      : 'Failed to generate spoken script from Gemini.';
+  onEvent({
+    type: 'error',
+    status: 502,
+    error: errMsg.length > 200 ? `${errMsg.slice(0, 200)}…` : errMsg,
+  });
+}
+
+export async function processScriptRequest(
+  body: ScriptRequestBody
+): Promise<{ status: number; payload: Record<string, unknown> }> {
+  const ai = getGeminiClient();
+  if (!ai) {
+    return {
+      status: 503,
+      payload: {
+        error:
+          'GEMINI_API_KEY is not configured. Add GEMINI_API_KEY in your environment variables to generate real scripts.',
+      },
+    };
+  }
+
+  const { scriptType, systemInstruction, prompt, modelsToTry } =
+    buildPromptAndConfig(body);
+  let lastError: unknown = null;
+
+  const now = Date.now();
+  const activeModels = modelsToTry.filter(
+    (m) => (scriptModelCooldownUntil[m] ?? 0) <= now
+  );
+  const candidates = activeModels.length > 0 ? activeModels : [...modelsToTry];
+
+  for (const model of candidates) {
     const isGemini4 = model.startsWith('gemini-4');
     const attemptWithSearch = scriptType === 'news' && isGemini4;
 
     const runGenerate = async (withSearch: boolean) => {
       const config: Record<string, unknown> = {
         systemInstruction,
-        maxOutputTokens: 1024,
+        maxOutputTokens: withSearch ? 640 : 320,
+        thinkingConfig: {
+          thinkingLevel: isGemini4 ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL,
+        },
       };
-      if (isGemini4) {
-        config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
-      } else {
-        config.temperature = 0.9;
-      }
       if (withSearch) {
         config.tools = [{ googleSearch: {} }];
       }
@@ -187,18 +351,14 @@ export async function processScriptRequest(
       try {
         response = await runGenerate(attemptWithSearch);
       } catch (searchErr) {
-        if (attemptWithSearch) {
+        if (attemptWithSearch && !isQuotaError(searchErr)) {
           response = await runGenerate(false);
         } else {
           throw searchErr;
         }
       }
 
-      const raw = (response.text ?? '')
-        .trim()
-        .replace(/^["'“”«»]+|["'“”«»]+$/g, '')
-        .replace(/\*\*|__/g, '')
-        .trim();
+      const raw = cleanScriptText(response.text ?? '');
 
       const groundingChunks =
         response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
@@ -227,9 +387,8 @@ export async function processScriptRequest(
       }
     } catch (err: unknown) {
       lastError = err;
-      const status = (err as { status?: number })?.status;
-      const msg = err instanceof Error ? err.message : String(err);
-      if (status === 429 || msg.includes('RESOURCE_EXHAUSTED')) {
+      if (isQuotaError(err)) {
+        scriptModelCooldownUntil[model] = Date.now() + 90 * 1000;
         continue;
       }
       break;
@@ -288,6 +447,19 @@ export default async function handler(
   }
 
   const body = await readRequestBody(req);
+
+  if (body.stream === true) {
+    res.statusCode = 200;
+    res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('X-Accel-Buffering', 'no');
+    await streamScriptRequest(body, (ev) => {
+      res.write(`${JSON.stringify(ev)}\n`);
+    });
+    res.end();
+    return;
+  }
+
   const { status, payload } = await processScriptRequest(body);
 
   if (typeof res.status === 'function' && typeof res.json === 'function') {

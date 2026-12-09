@@ -2,7 +2,6 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   VOICE_MODELS,
   KHMER_SENTENCES,
-  CATEGORY_LABELS,
   POSITIVE_REASONS,
   ISSUE_REASONS,
   VoiceModel,
@@ -351,6 +350,40 @@ const SCRIPT_TYPE_PROFILES: Record<
   },
 };
 
+type HumanDeliveryMode = 'real-human' | 'warm-intimate' | 'lively-chat';
+
+const HUMAN_DELIVERY_MODES: Record<
+  HumanDeliveryMode,
+  {
+    id: HumanDeliveryMode;
+    km: string;
+    en: string;
+    prompt: string;
+  }
+> = {
+  'real-human': {
+    id: 'real-human',
+    km: 'សំឡេងមនុស្សពិត',
+    en: 'Real Human',
+    prompt:
+      'Speak as an authentic, natural real human person in a quiet room—warm vocal cords, gentle audible breaths, organic micro-pauses, realistic pitch rise and fall, zero AI or robotic flatness',
+  },
+  'warm-intimate': {
+    id: 'warm-intimate',
+    km: 'ស្និទ្ធស្នាល កក់ក្ដៅ',
+    en: 'Warm & Intimate',
+    prompt:
+      'Speak softly close to the microphone like a trusted friend—tender heartfelt warmth, subtle breathy softness, unhurried emotional phrasing, deeply human',
+  },
+  'lively-chat': {
+    id: 'lively-chat',
+    km: 'រស់រវើក ធម្មជាតិ',
+    en: 'Lively & Natural',
+    prompt:
+      'Speak with spontaneous everyday energy, warm smiling tone, lively human inflection, and natural conversational rhythm',
+  },
+};
+
 export const ArenaView: React.FC<ArenaViewProps> = ({
   lang,
   onVoteRecorded,
@@ -363,15 +396,26 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
   const [customMode, setCustomMode] = useState<boolean>(true);
   const [customText, setCustomText] = useState<string>(KHMER_SENTENCES[0].text);
   const [activeSentence, setActiveSentence] = useState<KhmerSentence>(KHMER_SENTENCES[0]);
-  const [pair, setPair] = useState<[VoiceModel, VoiceModel]>([
-    VOICE_MODELS[0],
-    VOICE_MODELS[2],
-  ]);
   const [allVoices, setAllVoices] = useState<SystemVoiceEntry[]>(() =>
     getAllSystemVoices()
   );
-  const [selectedVoiceAId, setSelectedVoiceAId] = useState<string>('kiri-maly');
-  const [selectedVoiceBId, setSelectedVoiceBId] = useState<string>('kiri-bora');
+  const [selectedVoiceAId, setSelectedVoiceAId] = useState<string>('kiri-kunthea');
+  const [selectedVoiceBId, setSelectedVoiceBId] = useState<string>('kiri-vannak');
+  const [pair, setPair] = useState<[VoiceModel, VoiceModel]>(() => {
+    const voices = getAllSystemVoices();
+    const vA = voices.find((v) => v.id === 'kiri-kunthea');
+    const vB = voices.find((v) => v.id === 'kiri-vannak');
+    return [
+      vA
+        ? { ...VOICE_MODELS[0], id: vA.id, name: vA.name, provider: `${vA.language} · VocalAI` }
+        : VOICE_MODELS[0],
+      vB
+        ? { ...VOICE_MODELS[2], id: vB.id, name: vB.name, provider: `${vB.language} · VocalAI` }
+        : VOICE_MODELS[2],
+    ];
+  });
+  const [humanModeA, setHumanModeA] = useState<HumanDeliveryMode>('real-human');
+  const [humanModeB, setHumanModeB] = useState<HumanDeliveryMode>('real-human');
   const [clips, setClips] = useState<[VoiceAudioClip | null, VoiceAudioClip | null]>([
     null,
     null,
@@ -621,10 +665,12 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       setIssueTags([]);
       setFeedbackNote('');
 
-      const styleA = [resolvedA.sysVoice?.stylePrompt, sentence.style]
+      const deliveryA = HUMAN_DELIVERY_MODES[humanModeA].prompt;
+      const deliveryB = HUMAN_DELIVERY_MODES[humanModeB].prompt;
+      const styleA = [resolvedA.sysVoice?.stylePrompt, deliveryA, sentence.style]
         .filter(Boolean)
         .join('. ');
-      const styleB = [resolvedB.sysVoice?.stylePrompt, sentence.style]
+      const styleB = [resolvedB.sysVoice?.stylePrompt, deliveryB, sentence.style]
         .filter(Boolean)
         .join('. ');
 
@@ -717,6 +763,8 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       resolveVoiceModelForSide,
       selectedVoiceAId,
       selectedVoiceBId,
+      humanModeA,
+      humanModeB,
       stopAudio,
       onShowToast,
     ]
@@ -740,36 +788,17 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     setIsGeneratingScript(true);
     setSynthError(null);
     setScriptSources([]);
-    try {
-      const res = await fetch('/api/script', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          lang: promptLang,
-          uiLang: lang,
-          currentText: customText,
-          scriptType: activeType,
-          scriptTypeInfo: {
-            labelKm: typeProfile.labelKm,
-            labelEn: typeProfile.labelEn,
-            guidance: typeProfile.guidance,
-          },
-        }),
-      });
-      const payload = await res.json().catch(() => ({}));
-      if (!res.ok || typeof payload?.script !== 'string' || !payload.script.trim()) {
-        throw new Error(
-          typeof payload?.error === 'string'
-            ? payload.error
-            : isKm
-            ? 'មិនអាចបង្កើតស្គ្រីបបានទេ សូមព្យាយាមម្ដងទៀត។'
-            : 'Unable to generate a real script. Please try again.'
-        );
-      }
+    requestSeqRef.current++;
+    stopAudio();
+    clearAutoTimer();
 
-      const nextScript = payload.script.trim();
-      const sources: { uri: string; title: string }[] = Array.isArray(payload?.sources)
-        ? payload.sources.filter(
+    const applyFinalScript = (
+      nextScriptRaw: string,
+      rawSources: unknown
+    ) => {
+      const nextScript = nextScriptRaw.trim();
+      const sources: { uri: string; title: string }[] = Array.isArray(rawSources)
+        ? rawSources.filter(
             (s: unknown): s is { uri: string; title: string } =>
               Boolean(
                 s &&
@@ -780,9 +809,6 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         : [];
       setScriptSources(sources);
 
-      requestSeqRef.current++;
-      stopAudio();
-      clearAutoTimer();
       const baseInfo = extractSentenceInfo(nextScript);
       const info: KhmerSentence = {
         ...baseInfo,
@@ -800,6 +826,106 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
           ? `បានបង្កើតស្គ្រីប «${typeProfile.labelKm}» រួចរាល់ — ចុច ចាប់ផ្ដើម ដើម្បីស្ដាប់!`
           : `${typeProfile.labelEn} script generated — click Start to hear voices speak it!`
       );
+    };
+
+    try {
+      const res = await fetch('/api/script', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          lang: promptLang,
+          uiLang: lang,
+          currentText: customText.slice(0, 120),
+          scriptType: activeType,
+          scriptTypeInfo: {
+            labelKm: typeProfile.labelKm,
+            labelEn: typeProfile.labelEn,
+            guidance: typeProfile.guidance,
+          },
+          stream: true,
+        }),
+      });
+
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('ndjson') && res.body) {
+        setCustomMode(true);
+        setPhase('idle');
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let streamedText = '';
+        let finished = false;
+
+        const processLine = (line: string) => {
+          const trimmed = line.trim();
+          if (!trimmed) return;
+          const evt = JSON.parse(trimmed) as {
+            type?: string;
+            text?: string;
+            script?: string;
+            sources?: unknown;
+            error?: string;
+          };
+          if (evt.type === 'chunk' && typeof evt.text === 'string') {
+            streamedText = evt.text;
+            setCustomText(evt.text);
+          } else if (evt.type === 'done' && typeof evt.script === 'string') {
+            finished = true;
+            applyFinalScript(evt.script, evt.sources);
+          } else if (evt.type === 'error') {
+            throw new Error(
+              evt.error ||
+                (isKm
+                  ? 'មិនអាចបង្កើតស្គ្រីបបានទេ សូមព្យាយាមម្ដងទៀត។'
+                  : 'Unable to generate a real script. Please try again.')
+            );
+          }
+        };
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let newlineIdx = buffer.indexOf('\n');
+          while (newlineIdx !== -1) {
+            const line = buffer.slice(0, newlineIdx);
+            buffer = buffer.slice(newlineIdx + 1);
+            processLine(line);
+            newlineIdx = buffer.indexOf('\n');
+          }
+        }
+        buffer += decoder.decode();
+        if (buffer.trim()) {
+          processLine(buffer);
+        }
+
+        if (!finished) {
+          if (streamedText.trim().length >= 8) {
+            applyFinalScript(streamedText, []);
+          } else {
+            throw new Error(
+              isKm
+                ? 'មិនអាចបង្កើតស្គ្រីបបានទេ សូមព្យាយាមម្ដងទៀត។'
+                : 'Unable to generate a real script. Please try again.'
+            );
+          }
+        }
+        return;
+      }
+
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok || typeof payload?.script !== 'string' || !payload.script.trim()) {
+        throw new Error(
+          typeof payload?.error === 'string'
+            ? payload.error
+            : isKm
+            ? 'មិនអាចបង្កើតស្គ្រីបបានទេ សូមព្យាយាមម្ដងទៀត។'
+            : 'Unable to generate a real script. Please try again.'
+        );
+      }
+
+      applyFinalScript(payload.script, payload.sources);
     } catch (err: unknown) {
       const message =
         err instanceof Error
@@ -838,6 +964,11 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 
       if (phase === 'listen' || phase === 'revealed') {
         stopAudio();
+        const sideIdx = side === 'A' ? 0 : 1;
+        revokeVoiceClip(clipsRef.current[sideIdx]);
+        setClips((prev) =>
+          side === 'A' ? [null, prev[1]] : [prev[0], null]
+        );
         if (side === 'A') {
           setProgressA(0);
           setHeardA(false);
@@ -918,6 +1049,9 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         target &&
         (target.tagName === 'INPUT' ||
           target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.tagName === 'BUTTON' ||
+          target.tagName === 'A' ||
           target.isContentEditable)
       ) {
         return;
@@ -1003,9 +1137,6 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     customMode && phase === 'idle' && customText.trim().length > 0
       ? extractSentenceInfo(customText, activeSentence)
       : activeSentence;
-
-  const categoryInfo =
-    CATEGORY_LABELS[inspectedSentence.category] ?? CATEGORY_LABELS.conversational;
 
   const questionLabel =
     inspectedSentence.question === 'pron'
@@ -1171,22 +1302,8 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
           </div>
         </div>
 
-        {/* Extracted sentence metadata badges (script type, category, style, language, evaluation focus) */}
+        {/* Extracted sentence metadata badges (language, evaluation focus) */}
         <div className="flex flex-wrap items-center gap-1.5 mb-3 text-[11px]">
-          <span className="px-2 py-0.5 rounded-md bg-sunk border border-line font-medium text-ink">
-            {isKm
-              ? SCRIPT_TYPE_PROFILES[scriptType].labelKm
-              : `${SCRIPT_TYPE_PROFILES[scriptType].labelKm} · ${SCRIPT_TYPE_PROFILES[scriptType].labelEn}`}
-          </span>
-          <span className="px-2 py-0.5 rounded-md bg-sunk border border-line font-medium text-ink-2">
-            {isKm ? categoryInfo.km : categoryInfo.en}
-          </span>
-          {inspectedSentence.style && (
-            <span className="px-2 py-0.5 rounded-md bg-accent-soft text-accent-ink font-mono">
-              {isKm ? 'ទឹកដម៖ ' : 'Style: '}
-              {inspectedSentence.style}
-            </span>
-          )}
           <span className="px-2 py-0.5 rounded-md bg-sunk border border-line font-mono text-ink-3">
             {inspectedSentence.lang === 'mix'
               ? isKm
@@ -1704,6 +1821,69 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 )}
               </div>
 
+              {/* Real Human Voice Delivery Mode Selector inside Voice A / B card */}
+              <div className="flex items-center justify-between gap-2 mb-3">
+                <div className="inline-flex items-center gap-1 rounded-md bg-sunk border border-line p-0.5 text-[11px]">
+                  {(Object.keys(HUMAN_DELIVERY_MODES) as HumanDeliveryMode[]).map(
+                    (modeKey) => {
+                      const mode = HUMAN_DELIVERY_MODES[modeKey];
+                      const activeMode =
+                        (side === 'A' ? humanModeA : humanModeB) === modeKey;
+                      return (
+                        <button
+                          key={mode.id}
+                          type="button"
+                          onClick={() => {
+                            if (side === 'A') setHumanModeA(mode.id);
+                            else setHumanModeB(mode.id);
+                            if (phase === 'listen' || phase === 'revealed') {
+                              stopAudio();
+                              const sideIdx = side === 'A' ? 0 : 1;
+                              revokeVoiceClip(clipsRef.current[sideIdx]);
+                              setClips((prev) =>
+                                side === 'A' ? [null, prev[1]] : [prev[0], null]
+                              );
+                              if (side === 'A') {
+                                setProgressA(0);
+                                setHeardA(false);
+                              } else {
+                                setProgressB(0);
+                                setHeardB(false);
+                              }
+                              setVoicesDirty(true);
+                            }
+                          }}
+                          className={`px-2 py-0.5 rounded font-medium cursor-pointer transition-colors ${
+                            activeMode
+                              ? 'bg-surface text-ink shadow-2xs'
+                              : 'text-ink-3 hover:text-ink'
+                          }`}
+                        >
+                          {isKm ? mode.km : mode.en}
+                        </button>
+                      );
+                    }
+                  )}
+                </div>
+
+                {(voicesDirty || phase === 'listen' || phase === 'revealed') && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void startRound(customMode ? customText : activeSentence.text)
+                    }
+                    title={
+                      isKm
+                        ? 'បង្កើតសំឡេងមនុស្សពិតម្ដងទៀត'
+                        : 'Re-generate with Real Human voice'
+                    }
+                    className="text-[11px] font-medium text-accent-ink hover:underline cursor-pointer shrink-0"
+                  >
+                    {isKm ? '↻ បង្កើតថ្មី' : '↻ Re-generate'}
+                  </button>
+                )}
+              </div>
+
               {/* Waveform area */}
               <div className="py-1 mb-4">
                 {phase === 'generating' ? (
@@ -1713,14 +1893,16 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 ) : (
                   <WaveformPlayer
                     clip={clip}
-                    canSynthesizeOnPlay={phase === 'idle'}
+                    canSynthesizeOnPlay={phase === 'idle' || voicesDirty}
                     isPlaying={isPlaying}
                     progress={progress}
                     nudgePlay={nudgeSide === side}
                     onTogglePlay={() => {
-                      if (!clip && phase === 'idle') {
+                      if (!clip) {
                         const trimmed = customText.trim();
-                        void startRound(trimmed.length >= 2 ? customText : undefined);
+                        void startRound(
+                          trimmed.length >= 2 ? customText : activeSentence.text
+                        );
                         return;
                       }
                       playClip(side);

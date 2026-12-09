@@ -382,11 +382,27 @@ export const VoicesView: React.FC<{
       }
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code || '';
-      if (code === 'auth/popup-closed-by-user') {
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         onShowToast(
           isKm
             ? 'បានបិទផ្ទាំងចូលគណនី Google មុនពេលរក្សាទុក'
             : 'Google sign-in was closed before saving.'
+        );
+        return;
+      }
+      if (code === 'auth/popup-blocked') {
+        onShowToast(
+          isKm
+            ? 'សូមអនុញ្ញាតផ្ទាំង Popup ក្នុងកម្មវិធីរុករកដើម្បីចូលគណនី Google'
+            : 'Popup blocked by browser. Please allow popups to sign in with Google.'
+        );
+        return;
+      }
+      if (code === 'auth/unauthorized-domain' || code === 'auth/operation-not-allowed') {
+        onShowToast(
+          isKm
+            ? 'Domain នេះមិនទាន់ត្រូវបានអនុញ្ញាតសម្រាប់ Google Sign-In ក្នុង Firebase ទេ — សំឡេងត្រូវបានរក្សាទុកក្នុងឧបករណ៍រួចហើយ។'
+            : 'This preview domain is not authorized for Firebase Google Sign-In yet — your voices remain saved locally.'
         );
         return;
       }
