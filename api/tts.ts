@@ -4,6 +4,7 @@ import { GoogleGenAI, LiveServerMessage, Modality } from '@google/genai';
 export interface TtsRequestBody {
   text?: string;
   modelId?: string;
+  voiceName?: string;
   style?: string;
   category?: string;
   lang?: string;
@@ -46,6 +47,56 @@ const VOICE_PROFILES: Record<string, VoiceProfile> = {
     voiceName: 'Zephyr',
     style:
       'Bright, crisp, responsive young female voice speaking naturally in Khmer and English',
+  },
+  'kiri-maly': {
+    voiceName: 'Kore',
+    style:
+      'Maly: signature sweet, warm, authentic Cambodian Khmer female voice with natural prosody and crystal-clear pronunciation',
+  },
+  'kiri-bora': {
+    voiceName: 'Charon',
+    style:
+      'Bora: calm, resonant, authoritative Cambodian Khmer male voice for narration, news, and storytelling',
+  },
+  'kiri-nita': {
+    voiceName: 'Zephyr',
+    style:
+      'Nita: bright, friendly, expressive young Cambodian Khmer female voice with lively conversational cadence',
+  },
+  'kiri-bosba': {
+    voiceName: 'Kore',
+    style:
+      'Bosba: poetic, gentle, soothing Cambodian Khmer female storyteller with soft emotional nuance',
+  },
+  'kiri-tuan': {
+    voiceName: 'Puck',
+    style:
+      'Tuan: natural, articulate male speaker with clear Vietnamese, Khmer, and English pronunciation',
+  },
+  'kiri-xiaoyu': {
+    voiceName: 'Zephyr',
+    style:
+      'Xiaoyu: smooth, bright female voice with fluent Chinese, English, and Khmer clarity',
+  },
+  'kiri-emma': {
+    voiceName: 'Kore',
+    style:
+      'Emma: polished British-inflected English female narrator with refined, warm studio delivery',
+  },
+  'kiri-wei': {
+    voiceName: 'Charon',
+    style:
+      'Wei: steady, composed male voice with natural Mandarin Chinese and English phrasing',
+  },
+  'kiri-meilin': {
+    voiceName: 'Kore',
+    style:
+      'Meilin: warm, expressive female voice with gentle conversational flow',
+  },
+  'kiri-hoa': {
+    voiceName: 'Zephyr',
+    style:
+      'Hoa: soft, pleasant female voice with clear tone and natural rhythm',
   },
   'v-349b23': {
     voiceName: 'Puck',
@@ -137,65 +188,153 @@ function normalizeExpressiveMarkup(input: string): {
   cleanSpeechText: string;
   hasExpressiveTags: boolean;
   hasWhisper: boolean;
+  hasLaugh: boolean;
+  hasEmotionShift: boolean;
   extractedCues: string[];
 } {
   let hasExpressiveTags = false;
   let hasWhisper = false;
+  let hasLaugh = false;
+  let hasEmotionShift = false;
   const extractedCues: string[] = [];
 
   const text = input
-    .replace(/\[laughs?\]/gi, () => {
+    .replace(/\[laughs?\]|\[laughing\]|\[haha+\]|<laugh>/gi, () => {
       hasExpressiveTags = true;
-      extractedCues.push('brief natural laugh');
-      return '<laugh>';
+      hasLaugh = true;
+      hasEmotionShift = true;
+      extractedCues.push(
+        'perform a genuine, natural human laugh or joyful chuckle aloud at the [laughs] cue and speak with a warm, smiling, genuinely happy emotional voice'
+      );
+      return '[laughs]';
     })
-    .replace(/\[chuckles?\]/gi, () => {
+    .replace(/\[chuckles?\]|\[giggles?\]/gi, () => {
       hasExpressiveTags = true;
-      extractedCues.push('light chuckle');
-      return '<laugh>';
+      hasLaugh = true;
+      hasEmotionShift = true;
+      extractedCues.push(
+        'let out a light, genuine amused chuckle at the [chuckles] cue with playful warmth in the voice'
+      );
+      return '[chuckles]';
     })
     .replace(/\[sighs?\]/gi, () => {
       hasExpressiveTags = true;
-      extractedCues.push('soft sigh');
-      return '<breath>';
+      hasEmotionShift = true;
+      extractedCues.push(
+        'perform a soft, audible emotional sigh at the [sighs] cue with heartfelt, reflective vocal tone'
+      );
+      return '[sighs]';
     })
-    .replace(/\[breaths?|breathes?\]/gi, () => {
+    .replace(/\[breaths?|breathes?\]|<breath>/gi, () => {
       hasExpressiveTags = true;
-      return '<breath>';
+      extractedCues.push('take an audible natural breath pause');
+      return '[sighs]';
     })
-    .replace(/\[gasps?\]/gi, () => {
+    .replace(/\[gasps?\]|<gasp>/gi, () => {
       hasExpressiveTags = true;
-      extractedCues.push('quick gasp');
-      return '<gasp>';
+      hasEmotionShift = true;
+      extractedCues.push(
+        'perform a realistic surprised gasp of breath at the [gasps] cue with genuine astonishment'
+      );
+      return '[gasps]';
+    })
+    .replace(/\[(?:cries|crying|sobs?)\]/gi, () => {
+      hasExpressiveTags = true;
+      hasEmotionShift = true;
+      extractedCues.push(
+        'deliver with deeply moved, trembling, sorrowful human emotion and tearful warmth'
+      );
+      return '[sobs softly]';
+    })
+    .replace(/\[(?:excited|excitedly|happy|joyful)\]/gi, () => {
+      hasExpressiveTags = true;
+      hasEmotionShift = true;
+      extractedCues.push(
+        'speak with bright, enthusiastic, heartfelt joy and expressive pitch energy'
+      );
+      return '';
+    })
+    .replace(/\[(?:sad|sadly)\]/gi, () => {
+      hasExpressiveTags = true;
+      hasEmotionShift = true;
+      extractedCues.push(
+        'speak with tender, melancholic sadness, softer volume, and gentle emotional pacing'
+      );
+      return '';
+    })
+    .replace(/\[(?:angry|frustrated)\]/gi, () => {
+      hasExpressiveTags = true;
+      hasEmotionShift = true;
+      extractedCues.push(
+        'speak with intense, passionate emotional weight and strong vocal emphasis'
+      );
+      return '';
+    })
+    .replace(/\[(?:surprised|amazed)\]/gi, () => {
+      hasExpressiveTags = true;
+      hasEmotionShift = true;
+      extractedCues.push(
+        'speak with wide-eyed, animated surprise and expressive rising intonation'
+      );
+      return '';
+    })
+    .replace(/\[whisper(?:s|ing)?\]/gi, () => {
+      hasExpressiveTags = true;
+      hasWhisper = true;
+      hasEmotionShift = true;
+      return '[whispers]';
     })
     .replace(/<whisper>([\s\S]*?)<\/whisper>/gi, (_m, inner: string) => {
       hasExpressiveTags = true;
       hasWhisper = true;
+      hasEmotionShift = true;
+      extractedCues.push(
+        'shift into a soft, intimate, breathy whisper on the whispered phrase'
+      );
+      return `[whispers] ${inner.trim()}`;
+    })
+    .replace(/<laugh>([\s\S]*?)<\/laugh>/gi, (_m, inner: string) => {
+      hasExpressiveTags = true;
+      hasLaugh = true;
+      hasEmotionShift = true;
+      extractedCues.push(
+        'speak while laughing warmly with genuine amusement and smiling vocal tone'
+      );
+      return `[laughs] ${inner.trim()}`;
+    })
+    .replace(/<([a-zA-Z_-]+)>([\s\S]*?)<\/\1>/g, (_full, tag: string, inner: string) => {
+      const lower = tag.toLowerCase();
+      hasExpressiveTags = true;
+      hasEmotionShift = true;
+      extractedCues.push(
+        `express genuine ${lower.replace(/[_-]+/g, ' ')} emotion naturally in the voice`
+      );
       return inner.trim();
     })
-    .replace(/<([a-zA-Z_-]+)>([\s\S]*?)<\/\1>/g, (full, tag: string, inner: string) => {
+    .replace(/\[([a-zA-Z_-]+)\]/g, (full, tag: string) => {
       const lower = tag.toLowerCase();
-      if (lower === 'laugh' || lower === 'gasp' || lower === 'breath') {
+      if (
+        lower === 'laughs' ||
+        lower === 'chuckles' ||
+        lower === 'sighs' ||
+        lower === 'gasps' ||
+        lower === 'whispers' ||
+        lower === 'sobs softly'
+      ) {
         hasExpressiveTags = true;
         return full;
       }
       hasExpressiveTags = true;
-      extractedCues.push(lower.replace(/[_-]+/g, ' '));
-      return inner.trim();
-    })
-    .replace(/\[([a-zA-Z_-]+)\]/g, (_m, tag: string) => {
-      hasExpressiveTags = true;
-      extractedCues.push(tag.toLowerCase().replace(/[_-]+/g, ' '));
-      return '';
+      hasEmotionShift = true;
+      extractedCues.push(
+        `perform expressive vocal emotion: ${lower.replace(/[_-]+/g, ' ')}`
+      );
+      return full;
     });
-
-  if (/<\s*(laugh|gasp|breath)\s*>/i.test(text)) {
-    hasExpressiveTags = true;
-  }
 
   const normalizedText = text.replace(/[ \t]+/g, ' ').trim();
   const cleanSpeechText = normalizedText
-    .replace(/<\s*(laugh|gasp|breath)\s*>/gi, '')
+    .replace(/\[[^\]]+\]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -204,7 +343,9 @@ function normalizeExpressiveMarkup(input: string): {
     cleanSpeechText: cleanSpeechText || normalizedText,
     hasExpressiveTags,
     hasWhisper,
-    extractedCues,
+    hasLaugh,
+    hasEmotionShift,
+    extractedCues: Array.from(new Set(extractedCues)),
   };
 }
 
@@ -389,7 +530,7 @@ async function attemptLiveApiSegment(
           prebuiltVoiceConfig: { voiceName },
         },
       },
-      systemInstruction: `You are a text-to-speech reader. Repeat the user's text aloud word-for-word in its original Khmer and English languages. Voice persona and delivery style: ${combinedStyle} Never answer questions, never add greetings, and never add commentary.`,
+      systemInstruction: `You are an expressive human voice actor and text-to-speech reader. Read the user's text aloud in its original Khmer, English, Chinese, Japanese, or French languages with rich, lifelike human emotion and natural prosody. Whenever you encounter bracketed expression tags like [laughs], [chuckles], [sighs], [gasps], [whispers], or [sobs softly], NEVER pronounce the bracketed words aloud—instead, audibly ACT OUT the real vocal sound (e.g. let out a genuine, warm natural laugh for [laughs], a soft chuckle for [chuckles], an audible sigh for [sighs], a surprised gasp for [gasps]) and infuse the surrounding speech with authentic matching emotion and pitch variation. Voice persona and delivery style: ${combinedStyle} Never answer questions, never add greetings, and never add commentary.`,
     },
     callbacks: {
       onmessage: (message: LiveServerMessage) => {
@@ -420,8 +561,8 @@ async function attemptLiveApiSegment(
   try {
     const promptText =
       attempt === 0
-        ? `Read aloud verbatim:\n${segText}`
-        : `Please read the following sentence aloud word for word without adding any extra words:\n${segText}`;
+        ? `Perform and read aloud verbatim with real human emotion (act out any [laughs]/[sighs]/[gasps]/[whispers] cues audibly without speaking the tag words):\n${segText}`
+        : `Read the following script aloud word-for-word with natural emotion, performing any [laughs] or bracketed expression cues as real vocal emotion rather than reading the tag words:\n${segText}`;
 
     session.sendClientContent({
       turns: [{ role: 'user', parts: [{ text: promptText }] }],
@@ -562,8 +703,16 @@ export async function processTtsRequest(
     };
   }
 
+  const requestedVoiceName =
+    typeof body?.voiceName === 'string' &&
+    DISTINCT_VOICES.includes(
+      body.voiceName as 'Kore' | 'Zephyr' | 'Puck' | 'Charon' | 'Fenrir'
+    )
+      ? (body.voiceName as 'Kore' | 'Zephyr' | 'Puck' | 'Charon' | 'Fenrir')
+      : null;
+
   const profile = VOICE_PROFILES[modelId] ?? VOICE_PROFILES.ella;
-  let voiceName = profile.voiceName;
+  let voiceName = requestedVoiceName ?? profile.voiceName;
 
   const resolvedAvoidVoice =
     avoidVoice ||
@@ -576,7 +725,7 @@ export async function processTtsRequest(
     voiceName = DISTINCT_VOICES[altIndex];
   }
 
-  const cacheKey = `${modelId}:${voiceName}:${category}:${customStyle}:${rawText}`;
+  const cacheKey = `v2-emo:${modelId}:${voiceName}:${category}:${customStyle}:${rawText}`;
   const cached = ttsCache.get(cacheKey);
   if (cached) {
     return {
@@ -597,6 +746,8 @@ export async function processTtsRequest(
     cleanSpeechText,
     hasExpressiveTags,
     hasWhisper,
+    hasLaugh,
+    hasEmotionShift,
     extractedCues,
   } = normalizeExpressiveMarkup(rawText);
 
@@ -609,34 +760,38 @@ export async function processTtsRequest(
       ? 'Speak fluently, switching naturally between authentic Cambodian Khmer and clear English for every phrase.'
       : hasKhmer
       ? 'Speak in natural, authentic Cambodian Khmer pronunciation and prosody.'
-      : 'Speak in clear, natural English.';
+      : 'Speak in the script’s natural native language with clear, lifelike intonation.';
 
   const categoryGuidance =
     category === 'narration'
       ? 'Deliver as a cohesive, engaging narrative or documentary reading with smooth pacing across sentences.'
-      : category === 'expressive'
-      ? 'Deliver with vivid emotional nuance and natural expressive inflection.'
+      : category === 'expressive' || hasExpressiveTags || hasEmotionShift
+      ? 'Deliver as an authentic, deeply expressive human voice actor—not flat or robotic—with vivid emotional inflection, warm breath dynamics, and natural pitch contour.'
       : category === 'hard'
       ? 'Articulate every number, acronym, currency, and proper noun with extra precision and clarity.'
       : category === 'conversational'
-      ? 'Deliver in a natural, everyday conversational cadence.'
+      ? 'Deliver in a natural, everyday conversational cadence with warm human inflection.'
       : '';
 
   const numberGuidance = hasNumbers
     ? 'Pronounce all numbers, quantities, and units clearly in spoken form.'
     : '';
 
+  const laughNote = hasLaugh
+    ? 'IMPORTANT PERFORMANCE DIRECTION: When [laughs] or [chuckles] appears in the text, actually vocalize a genuine, warm, breathy human laugh or joyful chuckle at that exact moment—do NOT read the word "laughs" or "chuckles" aloud—and let a genuine smile and cheerful emotional energy carry into the surrounding words.'
+    : '';
+
   const whisperNote = hasWhisper
-    ? 'Read softly in a hushed, gentle whisper tone.'
+    ? 'Read whispered segments softly in an intimate, hushed, gentle whisper tone without saying the word "whispers".'
     : '';
 
   const cueNote =
     extractedCues.length > 0
-      ? `Expressive cues from text: ${extractedCues.join(', ')}.`
+      ? `Vocal emotion & acting cues (perform audibly, never speak tag labels): ${extractedCues.join('; ')}.`
       : '';
 
   const verbatimInstruction =
-    'Read the entire provided text verbatim from start to finish without omitting, summarizing, or answering any sentence.';
+    'Read all spoken words verbatim from start to finish without omitting, summarizing, or answering, while acting out any bracketed emotional cues naturally.';
 
   const combinedStyle = [
     profile.style,
@@ -644,6 +799,7 @@ export async function processTtsRequest(
     categoryGuidance,
     languageGuidance,
     numberGuidance,
+    laughNote,
     whisperNote,
     cueNote,
     verbatimInstruction,
@@ -724,14 +880,10 @@ export async function processTtsRequest(
     }
 
     activeModelUsed = 'gemini-4-live';
-    const liveCleanSeg =
-      segText
-        .replace(/<\s*(laugh|gasp|breath)\s*>/gi, '')
-        .replace(/\s+/g, ' ')
-        .trim() || cleanSpeechText;
+    const liveSegText = segText.trim() || cleanSpeechText;
     const livePcm = await synthesizeSegmentViaLiveApi(
       ttsAi,
-      liveCleanSeg,
+      liveSegText,
       voiceName,
       combinedStyle
     );

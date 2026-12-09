@@ -16,6 +16,12 @@ import {
   voiceSynth,
   VoiceAudioClip,
 } from '../utils/audioEngine';
+import {
+  SystemVoiceEntry,
+  getAllSystemVoices,
+  getVoicesGroupedByLanguage,
+  subscribeToVoiceLibrary,
+} from '../utils/voiceLibrary';
 
 interface ArenaViewProps {
   lang: 'km' | 'en';
@@ -87,15 +93,24 @@ export function extractSentenceInfo(
   const lang: 'km' | 'en' | 'mix' =
     hasKm && hasEn ? 'mix' : hasKm ? 'km' : 'en';
 
-  const hasWhisper = /<whisper>[\s\S]*?<\/whisper>/i.test(trimmed);
-  const hasLaugh = /\[laughs?\]|\[chuckles?\]|<laugh>/i.test(trimmed);
+  const hasWhisper = /<whisper>[\s\S]*?<\/whisper>|\[whisper(?:s|ing)?\]/i.test(trimmed);
+  const hasLaugh =
+    /\[laughs?\]|\[laughing\]|\[haha+\]|\[chuckles?\]|\[giggles?\]|<laugh>/i.test(
+      trimmed
+    );
   const hasSigh = /\[sighs?\]|<breath>/i.test(trimmed);
-  const hasGasp = /\[gasps?\]|<gasp>/i.test(trimmed);
+  const hasGasp = /\[gasps?\]|\[surprised\]|\[amazed\]|<gasp>/i.test(trimmed);
+  const hasCry = /\[(?:cries|crying|sobs?)\]|\[sad(?:ly)?\]/i.test(trimmed);
+  const hasExcited = /\[(?:excited|excitedly|happy|joyful)\]/i.test(trimmed);
+  const hasAngry = /\[(?:angry|frustrated)\]/i.test(trimmed);
   const hasAnyTag =
     hasWhisper ||
     hasLaugh ||
     hasSigh ||
     hasGasp ||
+    hasCry ||
+    hasExcited ||
+    hasAngry ||
     /\[[a-zA-Z_-]+\]|<([a-zA-Z_-]+)>[\s\S]*?<\/\1>/.test(trimmed);
 
   const hasExclamation = /[!！]/.test(trimmed);
@@ -118,12 +133,25 @@ export function extractSentenceInfo(
   }
 
   const styleParts: string[] = [];
-  if (hasWhisper) styleParts.push('soft, hushed');
-  if (hasLaugh) styleParts.push('cheerful, spontaneous');
-  if (hasSigh) styleParts.push('reflective, measured');
-  if (hasGasp) styleParts.push('surprised, expressive');
+  if (hasWhisper) styleParts.push('intimate, soft, breathy whisper');
+  if (hasLaugh)
+    styleParts.push(
+      'real emotional voice with genuine natural laughter, warm amusement, and smiling vocal inflection'
+    );
+  if (hasSigh)
+    styleParts.push('heartfelt audible sigh with reflective emotional warmth');
+  if (hasGasp)
+    styleParts.push('genuine surprised gasp with animated emotional energy');
+  if (hasCry)
+    styleParts.push('tender, deeply moved emotional voice with soft warmth');
+  if (hasExcited)
+    styleParts.push('bright, joyful, enthusiastic emotional inflection');
+  if (hasAngry)
+    styleParts.push('intense, passionate emotional emphasis');
   if (styleParts.length === 0) {
-    if (isParagraphOrNarration) {
+    if (hasAnyTag) {
+      styleParts.push('rich, lifelike emotional voice acting');
+    } else if (isParagraphOrNarration) {
       styleParts.push('narration, cohesive multi-sentence flow');
     } else if (hasExclamation) {
       styleParts.push('enthusiastic, expressive');
@@ -288,11 +316,17 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     VOICE_MODELS[0],
     VOICE_MODELS[2],
   ]);
+  const [allVoices, setAllVoices] = useState<SystemVoiceEntry[]>(() =>
+    getAllSystemVoices()
+  );
+  const [selectedVoiceAId, setSelectedVoiceAId] = useState<string>('kiri-maly');
+  const [selectedVoiceBId, setSelectedVoiceBId] = useState<string>('kiri-bora');
   const [clips, setClips] = useState<[VoiceAudioClip | null, VoiceAudioClip | null]>([
     null,
     null,
   ]);
   const [synthError, setSynthError] = useState<string | null>(null);
+  const [isGeneratingScript, setIsGeneratingScript] = useState<boolean>(false);
 
   const [playingSide, setPlayingSide] = useState<'A' | 'B' | null>(null);
   const [progressA, setProgressA] = useState<number>(0);
@@ -344,13 +378,46 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
   }, []);
 
   useEffect(() => {
+    const unsub = subscribeToVoiceLibrary(() => {
+      setAllVoices(getAllSystemVoices());
+    });
     return () => {
+      unsub();
       voiceSynth.stop();
       clearAutoTimer();
       revokeVoiceClip(clipsRef.current[0]);
       revokeVoiceClip(clipsRef.current[1]);
     };
   }, []);
+
+  const resolveVoiceModelForSide = useCallback(
+    (selectedId: string, fallbackModel: VoiceModel): {
+      model: VoiceModel;
+      sysVoice: SystemVoiceEntry | null;
+    } => {
+      if (selectedId === 'auto') {
+        return { model: fallbackModel, sysVoice: null };
+      }
+      const sysVoice = allVoices.find((v) => v.id === selectedId) ?? null;
+      if (!sysVoice) {
+        return { model: fallbackModel, sysVoice: null };
+      }
+      const matchedArenaModel = VOICE_MODELS.find((m) => m.id === sysVoice.id);
+      if (matchedArenaModel) {
+        return { model: matchedArenaModel, sysVoice };
+      }
+      return {
+        model: {
+          ...fallbackModel,
+          id: sysVoice.id,
+          name: sysVoice.name,
+          provider: `${sysVoice.language} · VocalAI`,
+        },
+        sysVoice,
+      };
+    },
+    [allVoices]
+  );
 
   const playClip = useCallback(
     (
@@ -477,7 +544,10 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         setCustomMode(false);
       }
 
-      const newPair = pickRandomPair();
+      const randomPair = pickRandomPair();
+      const resolvedA = resolveVoiceModelForSide(selectedVoiceAId, randomPair[0]);
+      const resolvedB = resolveVoiceModelForSide(selectedVoiceBId, randomPair[1]);
+      const newPair: [VoiceModel, VoiceModel] = [resolvedA.model, resolvedB.model];
       const seqId = ++requestSeqRef.current;
 
       setActiveSentence(sentence);
@@ -495,18 +565,28 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       setIssueTags([]);
       setFeedbackNote('');
 
+      const styleA = [resolvedA.sysVoice?.stylePrompt, sentence.style]
+        .filter(Boolean)
+        .join('. ');
+      const styleB = [resolvedB.sysVoice?.stylePrompt, sentence.style]
+        .filter(Boolean)
+        .join('. ');
+
       try {
         const [clipA, clipB] = await Promise.all([
           synthesizeRealVoiceClip(newPair[0].id, sentence.text, 'A', {
-            style: sentence.style,
+            voiceName: resolvedA.sysVoice?.voiceName,
+            style: styleA || sentence.style,
             category: sentence.category,
             lang: sentence.lang,
           }),
           synthesizeRealVoiceClip(newPair[1].id, sentence.text, 'B', {
-            style: sentence.style,
+            voiceName: resolvedB.sysVoice?.voiceName,
+            style: styleB || sentence.style,
             category: sentence.category,
             lang: sentence.lang,
-            avoidModelId: newPair[0].id,
+            avoidModelId:
+              selectedVoiceBId === 'auto' ? newPair[0].id : undefined,
           }),
         ]);
         if (requestSeqRef.current !== seqId) {
@@ -574,7 +654,135 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         onShowToast(message);
       }
     },
-    [activeSentence, pickNextSentence, pickRandomPair, stopAudio, onShowToast]
+    [
+      activeSentence,
+      pickNextSentence,
+      pickRandomPair,
+      resolveVoiceModelForSide,
+      selectedVoiceAId,
+      selectedVoiceBId,
+      stopAudio,
+      onShowToast,
+    ]
+  );
+
+  const handleGenerateScript = useCallback(async () => {
+    if (isGeneratingScript) return;
+    setIsGeneratingScript(true);
+    setSynthError(null);
+    try {
+      const res = await fetch('/api/script', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          lang: promptLang,
+          uiLang: lang,
+          currentText: customText,
+        }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok || typeof payload?.script !== 'string' || !payload.script.trim()) {
+        throw new Error(
+          typeof payload?.error === 'string'
+            ? payload.error
+            : isKm
+            ? 'មិនអាចបង្កើតស្គ្រីបបានទេ សូមព្យាយាមម្ដងទៀត។'
+            : 'Unable to generate a real script. Please try again.'
+        );
+      }
+
+      const nextScript = payload.script.trim();
+      requestSeqRef.current++;
+      stopAudio();
+      clearAutoTimer();
+      const info = extractSentenceInfo(nextScript);
+      setCustomText(nextScript);
+      setActiveSentence(info);
+      setCustomMode(true);
+      setPhase('idle');
+      onShowToast(
+        isKm
+          ? 'បានបង្កើតស្គ្រីបពិតប្រាកដថ្មីរួចរាល់ — ចុច ចាប់ផ្ដើម ដើម្បីស្ដាប់!'
+          : 'Real script generated — click Start to hear voices speak it!'
+      );
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : isKm
+          ? 'បរាជ័យក្នុងការបង្កើតស្គ្រីប'
+          : 'Failed to generate script.';
+      onShowToast(message);
+    } finally {
+      setIsGeneratingScript(false);
+    }
+  }, [isGeneratingScript, promptLang, lang, customText, stopAudio, isKm, onShowToast]);
+
+  const handleSelectSideVoice = useCallback(
+    async (side: 'A' | 'B', nextVoiceId: string) => {
+      if (side === 'A') {
+        setSelectedVoiceAId(nextVoiceId);
+      } else {
+        setSelectedVoiceBId(nextVoiceId);
+      }
+
+      const currentModel = side === 'A' ? pair[0] : pair[1];
+      const resolved = resolveVoiceModelForSide(nextVoiceId, currentModel);
+      setPair((prev) =>
+        side === 'A' ? [resolved.model, prev[1]] : [prev[0], resolved.model]
+      );
+
+      // If we already have synthesized audio or are in listen/revealed phase, re-synthesize this side immediately
+      if (phase === 'listen' || phase === 'revealed') {
+        stopAudio();
+        const sentenceText =
+          (customMode ? customText.trim() : activeSentence.text.trim()) ||
+          activeSentence.text;
+        const mergedStyle = [resolved.sysVoice?.stylePrompt, activeSentence.style]
+          .filter(Boolean)
+          .join('. ');
+        try {
+          const newClip = await synthesizeRealVoiceClip(
+            resolved.model.id,
+            sentenceText,
+            side,
+            {
+              voiceName: resolved.sysVoice?.voiceName,
+              style: mergedStyle || activeSentence.style,
+              category: activeSentence.category,
+              lang: activeSentence.lang,
+            }
+          );
+          setClips((prev) => {
+            if (side === 'A') {
+              revokeVoiceClip(prev[0]);
+              return [newClip, prev[1]];
+            } else {
+              revokeVoiceClip(prev[1]);
+              return [prev[0], newClip];
+            }
+          });
+          if (side === 'A') setProgressA(0);
+          else setProgressB(0);
+        } catch (err: unknown) {
+          onShowToast(
+            err instanceof Error
+              ? err.message
+              : 'Failed to synthesize selected voice.'
+          );
+        }
+      }
+    },
+    [
+      pair,
+      resolveVoiceModelForSide,
+      phase,
+      stopAudio,
+      customMode,
+      customText,
+      activeSentence,
+      onShowToast,
+    ]
   );
 
   const handleVote = useCallback(
@@ -828,6 +1036,45 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 {isKm ? 'ចាប់ផ្ដើម' : 'Start'}
               </button>
             )}
+
+            <button
+              type="button"
+              disabled={isGeneratingScript}
+              onClick={() => void handleGenerateScript()}
+              title={
+                isKm
+                  ? 'ប្រើ AI បង្កើតស្គ្រីបពិតប្រាកដសម្រាប់និយាយ'
+                  : 'Generate a real spoken script with AI'
+              }
+              className="ctl disabled:opacity-50"
+            >
+              {isGeneratingScript ? (
+                <span className="w-3 h-3 border-2 border-current/30 border-t-current rounded-full animate-spin" />
+              ) : (
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3z" />
+                  <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z" />
+                </svg>
+              )}
+              <span>
+                {isGeneratingScript
+                  ? isKm
+                    ? 'កំពុងបង្កើត…'
+                    : 'Generating…'
+                  : isKm
+                  ? 'បង្កើតស្គ្រីប'
+                  : 'Generate Script'}
+              </span>
+            </button>
 
             <button
               type="button"
@@ -1221,9 +1468,9 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                   : ''
               }`}
             >
-              {/* Card top row: Voice badge + status/provider */}
-              <div className="flex items-center justify-between mb-4">
-                <div className="flex items-center gap-2.5 min-w-0">
+              {/* Card top row: Voice badge + dropdown list + status/provider */}
+              <div className="flex items-center justify-between gap-2 mb-4">
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
                   {phase === 'revealed' ? (
                     <div className="w-7 h-7 rounded-full bg-sunk border border-line flex items-center justify-center shrink-0">
                       <VoiceLogo model={model} size={18} />
@@ -1242,16 +1489,45 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                     </span>
                   )}
 
-                  <div className="min-w-0">
-                    <div className="font-medium text-sm text-ink truncate">
-                      {phase === 'revealed'
-                        ? model.name
-                        : isKm
-                        ? `សំឡេង ${side}`
-                        : `Voice ${side}`}
-                    </div>
+                  <div className="min-w-0 flex-1">
+                    <select
+                      aria-label={isKm ? `ជ្រើសរើសសំឡេង ${side}` : `Select Voice ${side}`}
+                      value={side === 'A' ? selectedVoiceAId : selectedVoiceBId}
+                      onChange={(e) =>
+                        void handleSelectSideVoice(side, e.target.value)
+                      }
+                      className="w-full max-w-[230px] px-2.5 py-1.5 rounded-lg bg-sunk border border-line text-xs sm:text-sm font-medium text-ink focus:outline-none focus:border-ink cursor-pointer truncate"
+                    >
+                      <option value="auto">
+                        {isKm
+                          ? `🎲 សំឡេង ${side} (ចៃដន្យ / Auto)`
+                          : `🎲 Voice ${side} (Auto Random)`}
+                      </option>
+                      {getVoicesGroupedByLanguage(allVoices).map(
+                        ({ group, voices }) => (
+                          <optgroup
+                            key={group.key}
+                            label={`${group.flag} ${isKm ? group.km : group.en}`}
+                          >
+                            {voices.map((v) => (
+                              <option key={v.id} value={v.id}>
+                                {v.name} — {isKm ? v.languageKm : v.language} (
+                                {v.gender === 'female'
+                                  ? isKm
+                                    ? 'ស្រី'
+                                    : 'Female'
+                                  : isKm
+                                  ? 'ប្រុស'
+                                  : 'Male'}
+                                )
+                              </option>
+                            ))}
+                          </optgroup>
+                        )
+                      )}
+                    </select>
                     {phase === 'revealed' && (
-                      <div className="text-xs text-ink-3 flex items-center gap-1.5 font-mono tabular-nums">
+                      <div className="text-xs text-ink-3 flex items-center gap-1.5 font-mono tabular-nums mt-1">
                         <span>{model.provider}</span>
                         <span>·</span>
                         <span>{model.elo + delta}</span>

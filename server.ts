@@ -4,6 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import healthHandler from './api/health.ts';
 import { processTtsRequest } from './api/tts.ts';
+import { processScriptRequest } from './api/script.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -21,6 +22,11 @@ async function startServer() {
 
   app.post('/api/tts', async (req, res) => {
     const { status, payload } = await processTtsRequest(req.body ?? {});
+    res.status(status).json(payload);
+  });
+
+  app.post('/api/script', async (req, res) => {
+    const { status, payload } = await processScriptRequest(req.body ?? {});
     res.status(status).json(payload);
   });
 

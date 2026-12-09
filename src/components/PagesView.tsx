@@ -30,6 +30,14 @@ import {
   explainGoogleSignInError,
   type GoogleSignInErrorDetails,
 } from '../firebase';
+import {
+  getActiveVoice,
+  setActiveVoiceId,
+  getAllSystemVoices,
+  getVoicesGroupedByLanguage,
+  subscribeToVoiceLibrary,
+  type SystemVoiceEntry,
+} from '../utils/voiceLibrary';
 import type { User } from 'firebase/auth';
 
 /* =========================================================================
@@ -704,7 +712,14 @@ const STUDIO_STYLES = [
     id: 'natural',
     km: 'ធម្មជាតិ',
     en: 'Natural',
-    prompt: 'Warm, natural, crystal-clear everyday Cambodian speaker',
+    prompt: 'Warm, natural, crystal-clear everyday speaker with human warmth',
+  },
+  {
+    id: 'emotional',
+    km: 'មនោសញ្ចេតនា',
+    en: 'Emotional',
+    prompt:
+      'Deeply expressive, lifelike human voice actor with rich emotional warmth, authentic laughter, and vivid pitch nuance',
   },
   {
     id: 'news',
@@ -720,12 +735,27 @@ const STUDIO_STYLES = [
   },
 ] as const;
 
+const STUDIO_EXPRESSION_TAGS = [
+  { tag: '[laughs]', km: 'សើច [laughs]', en: '[laughs]' },
+  { tag: '[chuckles]', km: 'សើចតិចៗ [chuckles]', en: '[chuckles]' },
+  { tag: '[sighs]', km: 'ដកដង្ហើមធំ [sighs]', en: '[sighs]' },
+  { tag: '[gasps]', km: 'ភ្ញាក់ផ្អើល [gasps]', en: '[gasps]' },
+  { tag: '[excited]', km: 'រំភើប [excited]', en: '[excited]' },
+  { tag: '<whisper>...</whisper>', km: 'ខ្សឹប <whisper>', en: '<whisper>' },
+] as const;
+
 const STUDIO_PRESETS = [
   {
     id: 'km-1',
     labelKm: 'ខ្មែរ · សន្ទនា',
     labelEn: 'Khmer · Chat',
     text: KHMER_SENTENCES[0].text,
+  },
+  {
+    id: 'km-laugh',
+    labelKm: 'ខ្មែរ · សើច [laughs]',
+    labelEn: 'Khmer · [laughs]',
+    text: 'សួស្ដី! [laughs] ថ្ងៃនេះខ្ញុំសប្បាយចិត្តខ្លាំងណាស់ ព្រោះការងារបានសម្រេចយ៉ាងល្អឥតខ្ចោះ!',
   },
   {
     id: 'km-2',
@@ -737,13 +767,13 @@ const STUDIO_PRESETS = [
     id: 'en-1',
     labelKm: 'អង់គ្លេស · សន្ទនា',
     labelEn: 'English · Greeting',
-    text: 'Good morning from Phnom Penh! Grab an iced coffee and hear how natural Ella sounds in English too.',
+    text: 'Good morning from Phnom Penh! [laughs] Grab an iced coffee and hear how natural Vocal AI sounds in English too.',
   },
   {
     id: 'mix-1',
     labelKm: 'ខ្មែរ + English',
     labelEn: 'Bilingual Mix',
-    text: 'សួស្ដីអ្នកទាំងអស់គ្នា! Welcome to Ella Studio, supporting both Khmer and English voice generation.',
+    text: 'សួស្ដីអ្នកទាំងអស់គ្នា! Welcome to Vocal AI Studio, supporting both Khmer and English voice generation.',
   },
 ];
 
@@ -751,10 +781,16 @@ export const StudioView: React.FC<{
   lang: 'km' | 'en';
   preselectedPlanId?: string | null;
   onShowToast: (msg: string) => void;
-}> = ({ lang, preselectedPlanId, onShowToast }) => {
+  onOpenVoices?: () => void;
+}> = ({ lang, preselectedPlanId, onShowToast, onOpenVoices }) => {
   const isKm = lang === 'km';
   const [text, setText] = useState(STUDIO_PRESETS[0].text);
-  const [modelId, setModelId] = useState<'v-a99afe' | 'v-534607'>('v-a99afe');
+  const [activeLibraryVoice, setActiveLibraryVoice] = useState<SystemVoiceEntry>(
+    () => getActiveVoice()
+  );
+  const [modelId, setModelId] = useState<'v-a99afe' | 'v-534607' | 'library'>(
+    'v-a99afe'
+  );
   const [styleId, setStyleId] = useState<(typeof STUDIO_STYLES)[number]['id']>('natural');
   const [speed, setSpeed] = useState<number>(1.0);
   const [clip, setClip] = useState<VoiceAudioClip | null>(() =>
@@ -775,13 +811,18 @@ export const StudioView: React.FC<{
     useState<GoogleSignInErrorDetails | null>(null);
   const [showGoogleChooser, setShowGoogleChooser] = useState(false);
   const [googleEmailInput, setGoogleEmailInput] = useState('seyhayoeurn2017@gmail.com');
+  const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
 
   const ellaMain = VOICE_MODELS.find((m) => m.id === 'v-a99afe') ?? VOICE_MODELS[0];
   const ellaTurbo = VOICE_MODELS.find((m) => m.id === 'v-534607') ?? VOICE_MODELS[1];
-  const ellaModel = modelId === 'v-a99afe' ? ellaMain : ellaTurbo;
+  const ellaModel = modelId === 'v-534607' ? ellaTurbo : ellaMain;
+
+  const [allSystemVoices, setAllSystemVoices] = useState<SystemVoiceEntry[]>(() =>
+    getAllSystemVoices()
+  );
 
   React.useEffect(() => {
-    const unsubscribe = subscribeToAuth(({ authReady: ready, user }) => {
+    const unsubscribeAuth = subscribeToAuth(({ authReady: ready, user }) => {
       setAuthReady(ready);
       setAuthUser(user);
       if (user) {
@@ -789,8 +830,19 @@ export const StudioView: React.FC<{
         setShowGoogleChooser(false);
       }
     });
+    const unsubscribeVoices = subscribeToVoiceLibrary(() => {
+      const nextActive = getActiveVoice();
+      setActiveLibraryVoice(nextActive);
+      setAllSystemVoices(getAllSystemVoices());
+      if (nextActive.id === 'v-a99afe' || nextActive.id === 'v-534607') {
+        setModelId(nextActive.id);
+      } else {
+        setModelId('library');
+      }
+    });
     return () => {
-      unsubscribe();
+      unsubscribeAuth();
+      unsubscribeVoices();
       voiceSynth.stop();
     };
   }, []);
@@ -868,6 +920,33 @@ export const StudioView: React.FC<{
     }
   };
 
+  const handleInsertExpressionTag = (tagText: string) => {
+    const el = textareaRef.current;
+    if (!el) {
+      setText((prev) => `${prev.trim()} ${tagText}`.trim().slice(0, 3000));
+      return;
+    }
+    const start = el.selectionStart ?? text.length;
+    const end = el.selectionEnd ?? text.length;
+    const selected = text.slice(start, end);
+    const insertion =
+      tagText === '<whisper>...</whisper>'
+        ? `<whisper>${selected || (isKm ? 'ខ្សឹបតិចៗ' : 'soft whisper')}</whisper>`
+        : ` ${tagText} `;
+    const nextVal = `${text.slice(0, start)}${insertion}${text.slice(end)}`
+      .replace(/ {2,}/g, ' ')
+      .slice(0, 3000);
+    setText(nextVal);
+    window.requestAnimationFrame(() => {
+      el.focus();
+      const cursor = Math.min(nextVal.length, start + insertion.length);
+      el.setSelectionRange(cursor, cursor);
+    });
+  };
+
+  const scriptSentenceInfo = extractSentenceInfo(text);
+  const hasExpressiveScriptTags = scriptSentenceInfo.category === 'expressive';
+
   const handleSynthesize = async () => {
     const trimmed = text.trim();
     if (trimmed.length < 2 || isGenerating) return;
@@ -879,14 +958,23 @@ export const StudioView: React.FC<{
     setSynthError(null);
     setIsGenerating(true);
 
-    const activeStyle = STUDIO_STYLES.find((s) => s.id === styleId)?.prompt;
+    const effectiveStyleId =
+      hasExpressiveScriptTags && styleId === 'natural' ? 'emotional' : styleId;
+    const activeStyle = STUDIO_STYLES.find((s) => s.id === effectiveStyleId)?.prompt;
     const sentenceInfo = extractSentenceInfo(trimmed);
-    const mergedStyle = [activeStyle, sentenceInfo.style]
+    const libraryStyle =
+      modelId === 'library' ? activeLibraryVoice.stylePrompt : undefined;
+    const mergedStyle = [libraryStyle, activeStyle, sentenceInfo.style]
       .filter(Boolean)
       .join('. ');
 
+    const targetId =
+      modelId === 'library' ? activeLibraryVoice.id : modelId;
+
     try {
-      const realClip = await synthesizeRealVoiceClip(modelId, trimmed, 'studio', {
+      const realClip = await synthesizeRealVoiceClip(targetId, trimmed, 'studio', {
+        voiceName:
+          modelId === 'library' ? activeLibraryVoice.voiceName : undefined,
         style: mergedStyle,
         category: sentenceInfo.category,
         lang: sentenceInfo.lang,
@@ -1212,34 +1300,73 @@ export const StudioView: React.FC<{
       {/* TTS Synthesis Card */}
       <div className="card p-5 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          {/* Model switch: Ella vs Ella Turbo */}
-          <div className="inline-flex items-center rounded-lg bg-sunk border border-line p-0.5 text-xs">
-            <button
-              type="button"
-              onClick={() => setModelId('v-a99afe')}
-              className={`px-3 py-1 rounded-md font-medium flex items-center gap-1.5 cursor-pointer ${
-                modelId === 'v-a99afe'
-                  ? 'bg-surface text-ink shadow-2xs'
-                  : 'text-ink-3 hover:text-ink'
-              }`}
-            >
-              <span>Ella</span>
-              <span className="text-[10px] font-mono text-accent-ink">
-                {ellaMain.elo} Elo
+          {/* Model switch dropdown list: All system & custom voices grouped by language */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="inline-flex items-center gap-2 rounded-lg bg-sunk border border-line px-2.5 py-1 text-xs">
+              <span className="text-ink-3 font-medium shrink-0">
+                {isKm ? 'សំឡេង៖' : 'Voice:'}
               </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setModelId('v-534607')}
-              className={`px-3 py-1 rounded-md font-medium flex items-center gap-1.5 cursor-pointer ${
-                modelId === 'v-534607'
-                  ? 'bg-surface text-ink shadow-2xs'
-                  : 'text-ink-3 hover:text-ink'
-              }`}
-            >
-              <span>Ella Turbo</span>
-              <span className="text-[10px] font-mono text-ink-3">260ms</span>
-            </button>
+              <select
+                aria-label={isKm ? 'ជ្រើសរើសសំឡេង' : 'Select voice'}
+                value={
+                  modelId === 'library'
+                    ? activeLibraryVoice.id
+                    : modelId
+                }
+                onChange={(e) => {
+                  const chosenId = e.target.value;
+                  setActiveVoiceId(chosenId);
+                  const chosenVoice =
+                    allSystemVoices.find((v) => v.id === chosenId) ??
+                    getActiveVoice();
+                  setActiveLibraryVoice(chosenVoice);
+                  if (chosenId === 'v-a99afe' || chosenId === 'v-534607') {
+                    setModelId(chosenId);
+                  } else {
+                    setModelId('library');
+                  }
+                }}
+                className="bg-transparent text-xs font-semibold text-ink focus:outline-none cursor-pointer pr-1 max-w-[240px] truncate"
+              >
+                {getVoicesGroupedByLanguage(allSystemVoices).map(
+                  ({ group, voices }) => (
+                    <optgroup
+                      key={group.key}
+                      label={`${group.flag} ${isKm ? group.km : group.en}`}
+                    >
+                      {voices.map((v) => (
+                        <option
+                          key={v.id}
+                          value={v.id}
+                          className="bg-surface text-ink"
+                        >
+                          {v.name} — {isKm ? v.languageKm : v.language} (
+                          {v.gender === 'female'
+                            ? isKm
+                              ? 'ស្រី'
+                              : 'Female'
+                            : isKm
+                            ? 'ប្រុស'
+                            : 'Male'}
+                          )
+                        </option>
+                      ))}
+                    </optgroup>
+                  )
+                )}
+              </select>
+            </div>
+
+            {onOpenVoices && (
+              <button
+                type="button"
+                onClick={onOpenVoices}
+                className="ctl text-xs gap-1 px-2.5 py-1 cursor-pointer"
+              >
+                <span>+</span>
+                <span>{isKm ? 'ជ្រើសរើស / បន្ថែមសំឡេង' : 'Select / Add Voice'}</span>
+              </button>
+            )}
           </div>
 
           {/* Style + Speed controls */}
@@ -1299,6 +1426,7 @@ export const StudioView: React.FC<{
         </div>
 
         <textarea
+          ref={textareaRef}
           value={text}
           onChange={(e) => setText(e.target.value.slice(0, 3000))}
           rows={4}
@@ -1310,6 +1438,36 @@ export const StudioView: React.FC<{
           }
           className="w-full min-h-[112px] max-h-[340px] px-3.5 py-2.5 rounded-lg bg-sunk border border-line text-base text-ink placeholder:text-ink-4 focus:outline-none focus:border-ink-3 resize-y leading-[1.75]"
         />
+
+        {/* Quick emotion & expression cues for real emotional voice acting */}
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-ink-3">
+              {isKm ? 'បន្ថែមអារម្មណ៍៖' : 'Add emotion:'}
+            </span>
+            {STUDIO_EXPRESSION_TAGS.map((item) => (
+              <button
+                key={item.tag}
+                type="button"
+                onClick={() => handleInsertExpressionTag(item.tag)}
+                className="px-2 py-0.5 rounded-md bg-sunk border border-line text-ink-2 hover:text-ink hover:border-ink/40 font-mono text-[10px] cursor-pointer transition-colors"
+              >
+                + {isKm ? item.km : item.en}
+              </button>
+            ))}
+          </div>
+
+          {hasExpressiveScriptTags && (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-accent-soft text-accent-ink font-medium text-[11px]">
+              <span>🎭</span>
+              <span>
+                {isKm
+                  ? 'កំពុងបើកសំឡេងអារម្មណ៍ពិតប្រាកដ'
+                  : 'Real Emotional Voice Active'}
+              </span>
+            </span>
+          )}
+        </div>
 
         {/* Formatted tag preview */}
         <div className="text-xs text-ink-2 bg-sunk/60 border border-line rounded-lg px-3 py-2 leading-[1.75] whitespace-pre-line">

@@ -9,6 +9,7 @@ import {
   LegalView,
   StudioView,
 } from './components/PagesView';
+import { VoicesView } from './components/VoicesView';
 import { voiceSynth } from './utils/audioEngine';
 
 type ViewTab =
@@ -18,6 +19,7 @@ type ViewTab =
   | 'pricing'
   | 'about'
   | 'studio'
+  | 'voices'
   | 'terms'
   | 'privacy';
 
@@ -60,7 +62,7 @@ export default function App() {
   }, []);
 
   const handleNavigate = (nextView: ViewTab) => {
-    if (nextView !== 'arena' && nextView !== 'studio') {
+    if (nextView !== 'arena' && nextView !== 'studio' && nextView !== 'voices') {
       voiceSynth.stop();
     }
     setView(nextView);
@@ -91,6 +93,7 @@ export default function App() {
     { id: 'arena', km: 'សង្វៀន', en: 'Arena' },
     { id: 'about', km: 'អំពី', en: 'About' },
     { id: 'studio', km: 'ស្ទូឌីយោ', en: 'Studio' },
+    { id: 'voices', km: 'សំឡេង', en: 'Voices' },
   ];
 
   const containerMaxW =
@@ -255,6 +258,14 @@ export default function App() {
               lang={lang}
               preselectedPlanId={preselectedPlan}
               onShowToast={showToast}
+              onOpenVoices={() => handleNavigate('voices')}
+            />
+          )}
+          {view === 'voices' && (
+            <VoicesView
+              lang={lang}
+              onShowToast={showToast}
+              onOpenInStudio={() => handleNavigate('studio')}
             />
           )}
           {(view === 'terms' || view === 'privacy') && (

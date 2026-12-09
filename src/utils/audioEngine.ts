@@ -166,6 +166,7 @@ export interface VoiceSynthesisOptions {
   style?: string | null;
   category?: string | null;
   lang?: 'km' | 'en' | 'mix';
+  voiceName?: 'Kore' | 'Zephyr' | 'Puck' | 'Charon' | 'Fenrir';
   avoidVoice?: string;
   avoidModelId?: string;
 }
@@ -176,13 +177,17 @@ export async function synthesizeRealVoiceClip(
   sideSalt = 'A',
   options?: VoiceSynthesisOptions
 ): Promise<SynthesizedVoiceClip> {
+  const requestedId = typeof modelOrId === 'string' ? modelOrId : modelOrId.id;
   const model: VoiceModelRow =
     typeof modelOrId === 'string'
       ? BASE_MODELS.find(
           (m) =>
             m.id === modelOrId ||
             m.name.toLowerCase().replace(/\s+/g, '-') === modelOrId.toLowerCase()
-        ) ?? BASE_MODELS[0]
+        ) ?? {
+          ...BASE_MODELS[0],
+          id: requestedId,
+        }
       : modelOrId;
 
   const res = await fetch('/api/tts', {
@@ -190,7 +195,8 @@ export async function synthesizeRealVoiceClip(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       text: textInput,
-      modelId: model.id,
+      modelId: requestedId,
+      voiceName: options?.voiceName ?? undefined,
       side: sideSalt,
       style: options?.style ?? undefined,
       category: options?.category ?? undefined,
