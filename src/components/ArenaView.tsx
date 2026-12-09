@@ -366,21 +366,21 @@ const HUMAN_DELIVERY_MODES: Record<
     km: 'សំឡេងមនុស្សពិត',
     en: 'Real Human',
     prompt:
-      'Speak as an authentic, natural real human person in a quiet room—warm vocal cords, gentle audible breaths, organic micro-pauses, realistic pitch rise and fall, zero AI or robotic flatness',
+      'Speak every word completely with crystal-clear pronunciation, natural human warmth, organic phrasing at punctuation, and full sentence meaning without rushing or dropping endings',
   },
   'warm-intimate': {
     id: 'warm-intimate',
     km: 'ស្និទ្ធស្នាល កក់ក្ដៅ',
     en: 'Warm & Intimate',
     prompt:
-      'Speak softly close to the microphone like a trusted friend—tender heartfelt warmth, subtle breathy softness, unhurried emotional phrasing, deeply human',
+      'Speak warmly close to the microphone like a trusted friend—clear word-for-word articulation, tender heartfelt clarity, and unhurried full-meaning phrasing',
   },
   'lively-chat': {
     id: 'lively-chat',
     km: 'រស់រវើក ធម្មជាតិ',
     en: 'Lively & Natural',
     prompt:
-      'Speak with spontaneous everyday energy, warm smiling tone, lively human inflection, and natural conversational rhythm',
+      'Speak with spontaneous everyday energy, warm smiling tone, lively human inflection, clear words, and natural conversational rhythm',
   },
 };
 

@@ -365,18 +365,6 @@ function normalizeExpressiveMarkup(input: string): {
       return ' <breath> ';
     });
 
-  // Add subtle natural human breath pause between long sentences when none exists
-  if (!text.includes('<breath>') && text.length > 95) {
-    let addedBreath = false;
-    text = text.replace(/([។៕.!?])\s+(?=[^\s])/g, (match, punct: string) => {
-      if (!addedBreath) {
-        addedBreath = true;
-        return `${punct} <breath> `;
-      }
-      return match;
-    });
-  }
-
   const normalizedText = text.replace(/[ \t]+/g, ' ').trim();
   const cleanSpeechText = normalizedText
     .replace(/<\/?(?:laugh|breath|gasp|whisper)>/gi, '')
@@ -532,25 +520,35 @@ function buildWavFromPcmBuffers(
   insertSilenceGap = true
 ): Buffer {
   const bytesPerSample = Math.max(1, bitsPerSample / 8);
-  const pauseSamples = insertSilenceGap ? Math.floor(sampleRate * 0.07) : 0;
-  const pauseBytes =
-    pauseSamples > 0
-      ? Buffer.alloc(pauseSamples * numChannels * bytesPerSample, 0)
-      : null;
+  const frameBytes = numChannels * bytesPerSample;
+  const leadSamples = Math.floor(sampleRate * 0.025);
+  const pauseSamples = insertSilenceGap ? Math.floor(sampleRate * 0.095) : 0;
+  const tailSamples = Math.floor(sampleRate * 0.14);
 
+  const leadBytes = leadSamples > 0 ? Buffer.alloc(leadSamples * frameBytes, 0) : null;
+  const pauseBytes = pauseSamples > 0 ? Buffer.alloc(pauseSamples * frameBytes, 0) : null;
+  const tailBytes = tailSamples > 0 ? Buffer.alloc(tailSamples * frameBytes, 0) : null;
+
+  const validChunks = pcmChunks.filter((c) => c.length > 0);
   const interleaved: Buffer[] = [];
-  pcmChunks.forEach((chunk, idx) => {
-    if (chunk.length > 0) {
-      const smoothed =
-        bitsPerSample === 16
-          ? applySmoothEdgeFades16Bit(chunk, sampleRate, numChannels)
-          : chunk;
-      interleaved.push(smoothed);
-      if (pauseBytes && idx < pcmChunks.length - 1) {
-        interleaved.push(pauseBytes);
-      }
+  if (leadBytes && validChunks.length > 0) {
+    interleaved.push(leadBytes);
+  }
+
+  validChunks.forEach((chunk, idx) => {
+    const smoothed =
+      bitsPerSample === 16
+        ? applySmoothEdgeFades16Bit(chunk, sampleRate, numChannels)
+        : chunk;
+    interleaved.push(smoothed);
+    if (pauseBytes && idx < validChunks.length - 1) {
+      interleaved.push(pauseBytes);
     }
   });
+
+  if (tailBytes && validChunks.length > 0) {
+    interleaved.push(tailBytes);
+  }
 
   const totalPcmLength = interleaved.reduce((acc, b) => acc + b.length, 0);
   const header = Buffer.alloc(44);
@@ -608,7 +606,13 @@ async function attemptLiveApiSegment(
           prebuiltVoiceConfig: { voiceName },
         },
       },
-      systemInstruction: `You are an authentic, lifelike human voice actor—not a robotic text-to-speech engine. Read the user's text aloud in its original Cambodian Khmer or English language with warm organic breath, natural micro-pauses between phrases, authentic Phnom Penh Khmer vowel openness and consonant clarity, and rich emotional prosody. Whenever you encounter bracketed expression tags like [laughs], [chuckles], [sighs], [gasps], [whispers], or [sobs softly], NEVER pronounce the bracketed words aloud—instead, audibly ACT OUT the real vocal sound (e.g. let out a genuine, warm natural laugh for [laughs], a soft chuckle for [chuckles], an audible sigh for [sighs], a surprised gasp for [gasps]) and infuse the surrounding speech with authentic matching emotion and pitch variation. Voice persona and delivery style: ${combinedStyle} Never answer questions, never add greetings, and never add commentary.`,
+      systemInstruction: `You are a voice-over narration engine playing a native Cambodian Khmer & English human speaker. Every user message is a SCRIPT to voice aloud word-for-word from the first word to the last word.
+STRICT RULES:
+1. NEVER reply conversationally (NEVER say "Okay", "Sure", "Yes", "បាទ", "ចាស", or acknowledge instructions).
+2. Read 100% of the words inside the script verbatim in sequence from start to finish with full sentence meaning—never skip, summarize, paraphrase, mumble, or cut off endings.
+3. Pronounce every Khmer consonant, subscript cluster, vowel, and English word with crystal-clear diction, unhurried rhythm, natural breath pauses at punctuation (។ ៕ . ,), and genuine human warmth.
+4. For bracketed cues like [laughs], [chuckles], [sighs], [gasps], or [whispers], act out the vocal emotion audibly without reading the bracketed words aloud.
+Voice persona and delivery style: ${combinedStyle}.`,
     },
     callbacks: {
       onmessage: (message: LiveServerMessage) => {
@@ -620,7 +624,7 @@ async function attemptLiveApiSegment(
               if (pcmChunks.length > 0) {
                 doneResolve?.();
               }
-            }, 650);
+            }, 2400);
           }
         }
         if (message.serverContent?.turnComplete) {
@@ -639,8 +643,8 @@ async function attemptLiveApiSegment(
   try {
     const promptText =
       attempt === 0
-        ? `Perform and read aloud verbatim with real human emotion (act out any [laughs]/[sighs]/[gasps]/[whispers] cues audibly without speaking the tag words):\n${segText}`
-        : `Read the following script aloud word-for-word with natural emotion, performing any [laughs] or bracketed expression cues as real vocal emotion rather than reading the tag words:\n${segText}`;
+        ? `Read aloud every sentence below completely word-for-word from first word to last word:\n"${segText}"`
+        : `Read EVERY sentence inside the quotes completely from start to finish without stopping early or skipping words:\n"${segText}"`;
 
     session.sendClientContent({
       turns: [{ role: 'user', parts: [{ text: promptText }] }],
@@ -649,7 +653,7 @@ async function attemptLiveApiSegment(
 
     await Promise.race([
       turnCompletePromise,
-      new Promise<void>((resolve) => setTimeout(resolve, 12000)),
+      new Promise<void>((resolve) => setTimeout(resolve, 22000)),
     ]);
   } finally {
     clearIdle();
@@ -684,8 +688,17 @@ async function synthesizeSegmentViaLiveApi(
   combinedStyle: string
 ): Promise<ParsedWavPcm> {
   const sanitized = formatSegmentForLiveApi(segText) || segText;
+  const plainCharLen = sanitized.replace(/\[[^\]]+\]/g, '').trim().length;
+  // ~24kHz 16-bit mono PCM = 48,000 bytes/sec. Scale minimum expected PCM proportionally
+  // so truncated replies or single-sentence cutoffs trigger a retry cleanly.
+  const minExpectedBytes =
+    plainCharLen >= 25
+      ? Math.min(240000, Math.max(24000, plainCharLen * 1200))
+      : 4800;
 
-  for (let attempt = 0; attempt < 2; attempt++) {
+  let bestPcm: Buffer = Buffer.alloc(0);
+
+  for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const pcm = await attemptLiveApiSegment(
         liveAi,
@@ -694,7 +707,10 @@ async function synthesizeSegmentViaLiveApi(
         combinedStyle,
         attempt
       );
-      if (pcm.length > 480) {
+      if (pcm.length > bestPcm.length) {
+        bestPcm = pcm;
+      }
+      if (pcm.length >= minExpectedBytes) {
         return {
           pcm,
           sampleRate: 24000,
@@ -703,12 +719,12 @@ async function synthesizeSegmentViaLiveApi(
         };
       }
     } catch (err) {
-      if (attempt === 1) throw err;
+      if (attempt === 2 && bestPcm.length <= 480) throw err;
     }
   }
 
   return {
-    pcm: Buffer.alloc(0),
+    pcm: bestPcm,
     sampleRate: 24000,
     numChannels: 1,
     bitsPerSample: 16,
@@ -817,7 +833,7 @@ export async function processTtsRequest(
     voiceName = DISTINCT_VOICES[altIndex];
   }
 
-  const cacheKey = `v4-real-human:${modelId}:${voiceName}:${category}:${customStyle}:${rawText}`;
+  const cacheKey = `v7-full-complete:${modelId}:${voiceName}:${category}:${customStyle}:${rawText}`;
   const cached = ttsCache.get(cacheKey);
   if (cached) {
     return {
@@ -847,23 +863,23 @@ export async function processTtsRequest(
 
   const acousticPersona =
     hasKhmer && hasLatin
-      ? 'Authentic human Cambodian bilingual speaker talking naturally into a warm studio condenser microphone with organic breath, relaxed conversational rhythm, and zero robotic monotone'
+      ? 'Authentic Cambodian bilingual human speaker with crystal-clear pronunciation in both Khmer and English, unhurried full-sentence clarity, warm studio condenser presence, and zero rushed or dropped words'
       : hasKhmer
-      ? 'Authentic real-human Cambodian Khmer native speaker in an intimate quiet room—warm chest resonance, natural Phnom Penh vowel flow, gentle subtle breathing between thoughts, genuine emotional rise and fall, zero synthetic or robotic cadence'
-      : 'Authentic real-human speaker talking naturally into a warm close-mic studio room with organic breath pacing, emotional warmth, and zero synthetic cadence';
+      ? 'Authentic native Cambodian Khmer speaker in a quiet studio room—crystal-clear Phnom Penh consonants and open vowels, complete unclipped word endings, full grammatical sentence meaning from start to finish, warm natural tone without mumbling'
+      : 'Authentic human speaker in a quiet close-mic studio room—crystal-clear word articulation, complete unclipped sentence endings, full meaning and natural conversational flow';
 
   const categoryActing =
     category === 'narration'
-      ? 'Engaging, unhurried human storyteller flow'
+      ? 'Engaging, unhurried human storyteller flow with full clarity on every phrase'
       : category === 'expressive' || hasLaugh || hasWhisper
-      ? 'Deeply expressive, heartfelt human acting with natural vocal dynamics'
+      ? 'Expressive human acting with natural vocal dynamics while keeping every word clear and intelligible'
       : category === 'hard'
-      ? 'Clear, confident human presenter articulating every number and term naturally'
-      : 'Relaxed, genuine everyday human conversation';
+      ? 'Crisp, confident human presenter articulating every number, name, and difficult word clearly'
+      : 'Relaxed, natural everyday human conversation with clear words and complete thoughts';
 
-  const numberGuidance = hasNumbers ? 'Speak numbers smoothly as natural words.' : '';
+  const numberGuidance = hasNumbers ? 'Speak numbers clearly and completely as natural words.' : '';
   const laughNote = hasLaugh ? 'Let out warm genuine laughter at <laugh> cues.' : '';
-  const whisperNote = hasWhisper ? 'Speak <whisper> parts softly and intimately.' : '';
+  const whisperNote = hasWhisper ? 'Speak <whisper> parts softly while keeping words clear.' : '';
   const cueNote =
     extractedCues.length > 0 ? `Emotion: ${extractedCues.slice(0, 3).join(', ')}.` : '';
 
@@ -883,7 +899,7 @@ export async function processTtsRequest(
   const primaryUnaryModel = 'gemini-3.8-flash-tts';
   const secondaryUnaryModel = 'gemini-3.8-flash-lite-tts';
 
-  const segments = splitTextIntoTtsSegments(processedText, 760);
+  const segments = splitTextIntoTtsSegments(processedText, 300);
   let activeModelUsed: string = primaryUnaryModel;
 
   const synthesizeSingleSegment = async (segText: string): Promise<ParsedWavPcm[]> => {
@@ -958,9 +974,19 @@ export async function processTtsRequest(
       segments.map((segText) => synthesizeSingleSegment(segText))
     );
 
-    const allParsed = segmentWavs.flat().filter((p) => p.pcm.length > 0);
+    const mergedSegments: ParsedWavPcm[] = [];
+    for (const slices of segmentWavs) {
+      const nonEmpty = slices.filter((p) => p.pcm.length > 0);
+      if (nonEmpty.length === 0) continue;
+      mergedSegments.push({
+        pcm: Buffer.concat(nonEmpty.map((p) => p.pcm)),
+        sampleRate: nonEmpty[0].sampleRate,
+        numChannels: nonEmpty[0].numChannels,
+        bitsPerSample: nonEmpty[0].bitsPerSample,
+      });
+    }
 
-    if (allParsed.length === 0) {
+    if (mergedSegments.length === 0) {
       return {
         status: 502,
         payload: {
@@ -969,9 +995,9 @@ export async function processTtsRequest(
       };
     }
 
-    const first = allParsed[0];
+    const first = mergedSegments[0];
     const combinedWav = buildWavFromPcmBuffers(
-      allParsed.map((p) => p.pcm),
+      mergedSegments.map((p) => p.pcm),
       first.sampleRate,
       first.numChannels,
       first.bitsPerSample
