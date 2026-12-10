@@ -11,6 +11,12 @@ export interface TtsRequestBody {
   side?: string;
   avoidVoice?: string;
   avoidModelId?: string;
+  multiCharacter?: boolean;
+  characterVoices?: Array<{
+    modelId?: string;
+    voiceName?: string;
+    style?: string;
+  }>;
 }
 
 interface VercelLikeRequest extends IncomingMessage {
@@ -357,10 +363,23 @@ function normalizeExpressiveMarkup(input: string): {
       extractedCues.push(`genuine ${lower.replace(/[_-]+/g, ' ')} emotion`);
       return inner.trim();
     })
-    .replace(/\[([a-zA-Z_-]+)\]/g, (_full, tag: string) => {
-      const lower = tag.toLowerCase();
+    .replace(/\[([^\]]{1,40})\]/g, (_full, tag: string) => {
+      const lower = tag.trim().toLowerCase();
       hasExpressiveTags = true;
       hasEmotionShift = true;
+      if (lower.includes('សើច') || lower.includes('ញញឹម')) {
+        hasLaugh = true;
+        extractedCues.push('warm genuine smiling or chuckling human emotion');
+        return ' <laugh> ';
+      }
+      if (lower.includes('ដង្ហើម') || lower.includes('ដក')) {
+        extractedCues.push('soft reflective audible sigh');
+        return ' <breath> ';
+      }
+      if (lower.includes('ភ្ញាក់') || lower.includes('តក់ស្លុត')) {
+        extractedCues.push('surprised human gasp');
+        return ' <gasp> ';
+      }
       extractedCues.push(`natural ${lower.replace(/[_-]+/g, ' ')} emotion`);
       return ' <breath> ';
     });
@@ -435,6 +454,208 @@ function splitTextIntoTtsSegments(input: string, maxSegmentChars = 240): string[
   if (buffer) segments.push(buffer);
 
   return segments.length > 0 ? segments : [singleJoined];
+}
+
+type GeminiVoice = 'Kore' | 'Zephyr' | 'Puck' | 'Charon' | 'Fenrir';
+
+interface DialogueTurn {
+  speaker: string;
+  isNarrator: boolean;
+  isTitleAnnouncement?: boolean;
+  text: string;
+}
+
+const TITLE_ANNOUNCER_ALIASES = new Set([
+  'ចំណងជើងនៃរឿងនិទាន',
+  'ចំណងជើងរឿង',
+  'ចំណងជើង',
+  'story title',
+  'movie title',
+  'title',
+]);
+
+const NARRATOR_ALIASES = new Set([
+  'narrator',
+  'storyteller',
+  'អ្នកនិទាន',
+  'អ្នកនិទានរឿង',
+  'សាច់រឿង',
+]);
+
+function guessCharacterVoiceGender(name: string): 'female' | 'male' | 'neutral' {
+  const lower = name.toLowerCase().trim();
+  if (
+    /^(dara|vannak|rithy|bora|pich|samnang|sokha|father|son|brother|detective|man|boy|king|prince)/.test(
+      lower
+    ) ||
+    /(ដារ៉ា|វណ្ណៈ|រិទ្ធី|បូរ៉ា|ពេជ្រ|សំណាង|ឪពុក|កូនប្រុស|បងប្រុស|ប្អូនប្រុស|លោកតា|តាគ្រូ|បុរស)/.test(
+      lower
+    )
+  ) {
+    return 'male';
+  }
+  if (
+    /^(sophea|maly|bopha|nary|kunthea|leakhena|nita|bosba|mother|sister|daughter|girl|woman|queen|princess)/.test(
+      lower
+    ) ||
+    /(សុភា|សូភីយ៉ា|ម៉ាលី|បុប្ផា|នារី|គន្ធា|លក្ខិណា|បុស្បា|នីតា|ម្ដាយ|ម៉ែ|លោកយាយ|យាយ|កូនស្រី|បងស្រី|ប្អូនស្រី|នារី)/.test(
+      lower
+    )
+  ) {
+    return 'female';
+  }
+  return 'neutral';
+}
+
+function parseCharacterDialogueTurns(rawText: string): DialogueTurn[] {
+  const lines = rawText
+    .split(/\r?\n+/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  if (lines.length < 2) return [];
+
+  const parsed: DialogueTurn[] = [];
+  let namedCharacterSpeakers = 0;
+
+  for (const line of lines) {
+    const match = line.match(/^([^\n:៖]{1,30}?)\s*[:៖]\s*(.+)$/);
+    if (match) {
+      const candidateSpeaker = match[1].trim();
+      const lineBody = match[2].trim();
+      const lower = candidateSpeaker.toLowerCase();
+      if (
+        lineBody.length > 0 &&
+        lower !== 'http' &&
+        lower !== 'https' &&
+        !/^\d+$/.test(candidateSpeaker)
+      ) {
+        const isTitleAnnouncement = TITLE_ANNOUNCER_ALIASES.has(lower);
+        const isNarrator = isTitleAnnouncement || NARRATOR_ALIASES.has(lower);
+        if (!isNarrator) namedCharacterSpeakers++;
+        const prev = parsed[parsed.length - 1];
+        if (prev && prev.speaker.toLowerCase() === lower) {
+          prev.text = `${prev.text} ${lineBody}`;
+        } else {
+          parsed.push({
+            speaker: candidateSpeaker,
+            isNarrator,
+            isTitleAnnouncement,
+            text: lineBody,
+          });
+        }
+        continue;
+      }
+    }
+
+    // Scene/narration line between dialogue lines
+    const prev = parsed[parsed.length - 1];
+    if (prev && prev.isNarrator) {
+      prev.text = `${prev.text} ${line}`;
+    } else {
+      parsed.push({
+        speaker: 'Narrator',
+        isNarrator: true,
+        text: line,
+      });
+    }
+  }
+
+  const distinctSpeakers = new Set(
+    parsed.map((t) => t.speaker.toLowerCase())
+  );
+  if (namedCharacterSpeakers === 0 || distinctSpeakers.size < 2) {
+    return [];
+  }
+
+  return parsed;
+}
+
+interface CharacterVoiceOverride {
+  voiceName?: GeminiVoice;
+  style?: string;
+}
+
+function assignCharacterVoices(
+  turns: DialogueTurn[],
+  leadVoice: GeminiVoice,
+  sideSalt: string,
+  overrides: CharacterVoiceOverride[] = []
+): {
+  cast: { speaker: string; voiceName: GeminiVoice }[];
+  voiceBySpeakerKey: Map<string, GeminiVoice>;
+  styleBySpeakerKey: Map<string, string>;
+} {
+  const voiceBySpeakerKey = new Map<string, GeminiVoice>();
+  const styleBySpeakerKey = new Map<string, string>();
+  const cast: { speaker: string; voiceName: GeminiVoice }[] = [];
+  const femalePool: GeminiVoice[] = ['Kore', 'Zephyr'];
+  const malePool: GeminiVoice[] = ['Charon', 'Fenrir', 'Puck'];
+  const fallbackPool: GeminiVoice[] =
+    sideSalt === 'B'
+      ? ['Charon', 'Zephyr', 'Puck', 'Kore', 'Fenrir']
+      : ['Kore', 'Charon', 'Zephyr', 'Fenrir', 'Puck'];
+  const usedVoices = new Set<GeminiVoice>();
+
+  for (const turn of turns) {
+    const key = turn.speaker.toLowerCase();
+    if (voiceBySpeakerKey.has(key)) continue;
+
+    const slotIdx = cast.length;
+    const override = overrides[slotIdx];
+    let chosen: GeminiVoice | null = null;
+
+    if (override?.voiceName) {
+      chosen = override.voiceName;
+    } else if (slotIdx === 0 && turn.isNarrator) {
+      chosen = leadVoice;
+    } else {
+      const genderHint = guessCharacterVoiceGender(turn.speaker);
+      const candidates =
+        genderHint === 'male'
+          ? malePool
+          : genderHint === 'female'
+          ? femalePool
+          : fallbackPool;
+
+      const rotatedCandidates =
+        sideSalt === 'B' && candidates.length > 1
+          ? [...candidates.slice(1), candidates[0]]
+          : candidates;
+
+      chosen =
+        rotatedCandidates.find((v) => !usedVoices.has(v)) ??
+        fallbackPool.find((v) => !usedVoices.has(v)) ??
+        rotatedCandidates[cast.length % rotatedCandidates.length];
+    }
+
+    usedVoices.add(chosen);
+    voiceBySpeakerKey.set(key, chosen);
+    if (override?.style) {
+      styleBySpeakerKey.set(key, override.style);
+    }
+    cast.push({ speaker: turn.speaker, voiceName: chosen });
+  }
+
+  return { cast, voiceBySpeakerKey, styleBySpeakerKey };
+}
+
+async function runWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (true) {
+      const idx = cursor++;
+      if (idx >= items.length) break;
+      results[idx] = await worker(items[idx], idx);
+    }
+  });
+  await Promise.all(workers);
+  return results;
 }
 
 interface ParsedWavPcm {
@@ -572,6 +793,32 @@ function buildWavFromPcmBuffers(
   return Buffer.concat([header, ...interleaved], 44 + totalPcmLength);
 }
 
+const MAX_CONCURRENT_LIVE_SESSIONS = 3;
+let activeLiveSessions = 0;
+let lastLiveConnectAt = 0;
+const liveSlotWaiters: Array<() => void> = [];
+
+async function withGlobalLiveSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (activeLiveSessions >= MAX_CONCURRENT_LIVE_SESSIONS) {
+    await new Promise<void>((resolve) => {
+      liveSlotWaiters.push(resolve);
+    });
+  }
+  activeLiveSessions++;
+  try {
+    const elapsed = Date.now() - lastLiveConnectAt;
+    if (elapsed < 120) {
+      await new Promise((r) => setTimeout(r, 120 - elapsed));
+    }
+    lastLiveConnectAt = Date.now();
+    return await fn();
+  } finally {
+    activeLiveSessions = Math.max(0, activeLiveSessions - 1);
+    const next = liveSlotWaiters.shift();
+    if (next) next();
+  }
+}
+
 async function attemptLiveApiSegment(
   liveAi: GoogleGenAI,
   segText: string,
@@ -624,7 +871,7 @@ Voice persona and delivery style: ${combinedStyle}.`,
               if (pcmChunks.length > 0) {
                 doneResolve?.();
               }
-            }, 2400);
+            }, 1600);
           }
         }
         if (message.serverContent?.turnComplete) {
@@ -690,22 +937,24 @@ async function synthesizeSegmentViaLiveApi(
   const sanitized = formatSegmentForLiveApi(segText) || segText;
   const plainCharLen = sanitized.replace(/\[[^\]]+\]/g, '').trim().length;
   // ~24kHz 16-bit mono PCM = 48,000 bytes/sec. Scale minimum expected PCM proportionally
-  // so truncated replies or single-sentence cutoffs trigger a retry cleanly.
+  // to catch truncated "Okay" replies without false-retrying dense Khmer UTF-16 strings.
   const minExpectedBytes =
     plainCharLen >= 25
-      ? Math.min(240000, Math.max(24000, plainCharLen * 1200))
+      ? Math.min(96000, Math.max(12000, plainCharLen * 480))
       : 4800;
 
   let bestPcm: Buffer = Buffer.alloc(0);
 
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      const pcm = await attemptLiveApiSegment(
-        liveAi,
-        sanitized,
-        voiceName,
-        combinedStyle,
-        attempt
+      const pcm = await withGlobalLiveSlot(() =>
+        attemptLiveApiSegment(
+          liveAi,
+          sanitized,
+          voiceName,
+          combinedStyle,
+          attempt
+        )
       );
       if (pcm.length > bestPcm.length) {
         bestPcm = pcm;
@@ -718,8 +967,20 @@ async function synthesizeSegmentViaLiveApi(
           bitsPerSample: 16,
         };
       }
+      if (attempt < 2) {
+        await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+      }
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isTransientQuota =
+        msg.includes('1011') ||
+        msg.includes('quota') ||
+        msg.includes('RESOURCE_EXHAUSTED') ||
+        msg.includes('429');
       if (attempt === 2 && bestPcm.length <= 480) throw err;
+      await new Promise((r) =>
+        setTimeout(r, isTransientQuota ? 900 * (attempt + 1) : 400)
+      );
     }
   }
 
@@ -738,6 +999,7 @@ interface CachedTtsEntry {
   voiceName: string;
   ttsModel: string;
   segmentsCount: number;
+  characterCast?: { speaker: string; voiceName: string }[];
 }
 const ttsCache = new Map<string, CachedTtsEntry>();
 const MAX_CACHE_ENTRIES = 120;
@@ -749,11 +1011,16 @@ function formatReadableApiError(err: unknown): { status: number; message: string
       : 500;
   const raw = err instanceof Error ? err.message : String(err);
 
-  if (status === 429 || raw.includes('RESOURCE_EXHAUSTED') || raw.includes('"code":429')) {
+  if (
+    status === 429 ||
+    raw.includes('RESOURCE_EXHAUSTED') ||
+    raw.includes('"code":429') ||
+    raw.toLowerCase().includes('exceeded your current quota')
+  ) {
     return {
       status: 429,
       message:
-        'Free-tier daily TTS quota reached. Please retry shortly or configure a billing-enabled GEMINI_API_KEY.',
+        'Voice synthesis quota limit reached right now. Please wait a few seconds and click Generate AI Voices again.',
     };
   }
   if (status === 403 || status === 401 || raw.includes('API_KEY_INVALID') || raw.includes('PERMISSION_DENIED')) {
@@ -833,7 +1100,33 @@ export async function processTtsRequest(
     voiceName = DISTINCT_VOICES[altIndex];
   }
 
-  const cacheKey = `v7-full-complete:${modelId}:${voiceName}:${category}:${customStyle}:${rawText}`;
+  const rawCharacterVoices = Array.isArray(body?.characterVoices)
+    ? body.characterVoices.slice(0, 4)
+    : [];
+  const resolvedCharacterOverrides: CharacterVoiceOverride[] = rawCharacterVoices.map(
+    (entry) => {
+      const explicitVoice =
+        typeof entry?.voiceName === 'string' &&
+        DISTINCT_VOICES.includes(entry.voiceName as GeminiVoice)
+          ? (entry.voiceName as GeminiVoice)
+          : undefined;
+      const entryModelId = typeof entry?.modelId === 'string' ? entry.modelId : '';
+      const entryProfile = entryModelId ? VOICE_PROFILES[entryModelId] : undefined;
+      return {
+        voiceName: explicitVoice ?? entryProfile?.voiceName,
+        style:
+          typeof entry?.style === 'string' && entry.style.trim()
+            ? entry.style.trim()
+            : entryProfile?.style,
+      };
+    }
+  );
+
+  const isMultiCharRequested = Boolean(body?.multiCharacter);
+  const castKey = resolvedCharacterOverrides
+    .map((c) => `${c.voiceName ?? 'auto'}:${(c.style ?? '').slice(0, 24)}`)
+    .join('|');
+  const cacheKey = `v9-multichar:${modelId}:${voiceName}:${category}:${isMultiCharRequested ? 'mc' : 'sc'}:${castKey}:${customStyle}:${rawText}`;
   const cached = ttsCache.get(cacheKey);
   if (cached) {
     return {
@@ -844,6 +1137,7 @@ export async function processTtsRequest(
         voiceName: cached.voiceName,
         ttsModel: cached.ttsModel,
         segmentsCount: cached.segmentsCount,
+        characterCast: cached.characterCast,
         cached: true,
       },
     };
@@ -899,10 +1193,94 @@ export async function processTtsRequest(
   const primaryUnaryModel = 'gemini-3.8-flash-tts';
   const secondaryUnaryModel = 'gemini-3.8-flash-lite-tts';
 
-  const segments = splitTextIntoTtsSegments(processedText, 300);
+  const dialogueTurns = parseCharacterDialogueTurns(rawText);
+  const useMultiCharacter =
+    dialogueTurns.length >= 2 &&
+    (isMultiCharRequested || category === 'narration' || category === 'expressive' || dialogueTurns.length >= 2);
+
+  interface SynthesisSegmentTask {
+    segText: string;
+    segVoice: GeminiVoice;
+    segStyle: string;
+  }
+
+  let synthesisTasks: SynthesisSegmentTask[] = [];
+  let characterCast: { speaker: string; voiceName: string }[] | undefined;
+
+  if (useMultiCharacter) {
+    const { cast, voiceBySpeakerKey, styleBySpeakerKey } = assignCharacterVoices(
+      dialogueTurns,
+      voiceName,
+      sideSalt,
+      resolvedCharacterOverrides
+    );
+    characterCast = cast;
+
+    for (const turn of dialogueTurns) {
+      const turnNorm = normalizeExpressiveMarkup(turn.text);
+      const speakerKey = turn.speaker.toLowerCase();
+      const turnVoice = voiceBySpeakerKey.get(speakerKey) ?? voiceName;
+      const turnOverrideStyle = styleBySpeakerKey.get(speakerKey);
+      const baseTurnStyle = turnOverrideStyle
+        ? `${turnOverrideStyle}. ${acousticPersona}. ${categoryActing}`
+        : combinedStyle;
+      const roleDirection = turn.isTitleAnnouncement
+        ? `Dramatic Cambodian story & cinema trailer announcer (ការប្រកាសរឿង): deep, resonant, captivating theatrical voice announcing the story title clearly with grand anticipation and dramatic pause before the story begins. ${baseTurnStyle}`
+        : turn.isNarrator
+        ? `Captivating Cambodian story announcer (ការប្រកាសរឿង) delivering the opening narration with warm theatrical resonance and anticipation, speaking ONLY the lines without saying "${turn.speaker}". ${baseTurnStyle}`
+        : `Voice acting character "${turn.speaker}" directly in-character with distinct vocal emotion and clear words—speak ONLY the character's spoken lines below without saying "${turn.speaker}". ${baseTurnStyle}`;
+
+      const spokenTurnText = turn.isTitleAnnouncement
+        ? containsKhmer(turnNorm.text)
+          ? `រឿងនិទាន៖ ${turnNorm.text}`
+          : `Now presenting: ${turnNorm.text}`
+        : turnNorm.text;
+
+      const turnSegs = splitTextIntoTtsSegments(spokenTurnText, 280);
+      for (const s of turnSegs) {
+        synthesisTasks.push({
+          segText: s,
+          segVoice: turnVoice,
+          segStyle: roleDirection,
+        });
+      }
+    }
+  } else {
+    const singleLineMatch = rawText.match(/^([^\n:៖]{1,30}?)\s*[:៖]\s*(.+)$/s);
+    const singlePrefix = singleLineMatch?.[1]?.trim().toLowerCase() ?? '';
+    const isSingleAnnouncement =
+      singleLineMatch &&
+      (TITLE_ANNOUNCER_ALIASES.has(singlePrefix) || NARRATOR_ALIASES.has(singlePrefix));
+
+    if (isSingleAnnouncement && singleLineMatch) {
+      const announcedBody = normalizeExpressiveMarkup(singleLineMatch[2].trim()).text;
+      const spokenBody = TITLE_ANNOUNCER_ALIASES.has(singlePrefix)
+        ? containsKhmer(announcedBody)
+          ? `រឿងនិទាន៖ ${announcedBody}`
+          : `Now presenting: ${announcedBody}`
+        : announcedBody;
+      const announcerStyle = `Dramatic Cambodian story & cinema trailer announcer (ការប្រកាសរឿង): captivating, resonant theatrical voice announcing the story with grand anticipation and clear pronunciation. ${combinedStyle}`;
+      const segments = splitTextIntoTtsSegments(spokenBody, 300);
+      synthesisTasks = segments.map((s) => ({
+        segText: s,
+        segVoice: voiceName,
+        segStyle: announcerStyle,
+      }));
+    } else {
+      const segments = splitTextIntoTtsSegments(processedText, 300);
+      synthesisTasks = segments.map((s) => ({
+        segText: s,
+        segVoice: voiceName,
+        segStyle: combinedStyle,
+      }));
+    }
+  }
+
   let activeModelUsed: string = primaryUnaryModel;
 
-  const synthesizeSingleSegment = async (segText: string): Promise<ParsedWavPcm[]> => {
+  const synthesizeSingleTask = async (
+    task: SynthesisSegmentTask
+  ): Promise<ParsedWavPcm[]> => {
     const now = Date.now();
     const unaryCandidates = [primaryUnaryModel, secondaryUnaryModel].filter(
       (m) => (modelCooldownUntil[m] ?? 0) <= now
@@ -917,9 +1295,9 @@ export async function processTtsRequest(
               role: 'user',
               parts: [
                 {
-                  text: segText,
+                  text: task.segText,
                   speechMetadata: {
-                    style: combinedStyle,
+                    style: task.segStyle,
                   },
                 },
               ],
@@ -929,7 +1307,7 @@ export async function processTtsRequest(
             responseModalities: ['AUDIO'],
             speechConfig: {
               voiceConfig: {
-                prebuiltVoiceConfig: { voiceName },
+                prebuiltVoiceConfig: { voiceName: task.segVoice },
               },
             },
           },
@@ -959,19 +1337,21 @@ export async function processTtsRequest(
     }
 
     activeModelUsed = 'gemini-4-live';
-    const liveSegText = segText.trim() || cleanSpeechText;
+    const liveSegText = task.segText.trim() || cleanSpeechText;
     const livePcm = await synthesizeSegmentViaLiveApi(
       ttsAi,
       liveSegText,
-      voiceName,
-      combinedStyle
+      task.segVoice,
+      task.segStyle
     );
     return [livePcm];
   };
 
   try {
-    const segmentWavs = await Promise.all(
-      segments.map((segText) => synthesizeSingleSegment(segText))
+    const segmentWavs = await runWithConcurrency(
+      synthesisTasks,
+      3,
+      (task) => synthesizeSingleTask(task)
     );
 
     const mergedSegments: ParsedWavPcm[] = [];
@@ -1012,7 +1392,8 @@ export async function processTtsRequest(
       audioBase64,
       voiceName,
       ttsModel: activeModelUsed,
-      segmentsCount: segments.length,
+      segmentsCount: synthesisTasks.length,
+      characterCast,
     });
 
     return {
@@ -1022,7 +1403,8 @@ export async function processTtsRequest(
         mimeType: 'audio/wav',
         voiceName,
         ttsModel: activeModelUsed,
-        segmentsCount: segments.length,
+        segmentsCount: synthesisTasks.length,
+        characterCast,
       },
     };
   } catch (err: unknown) {

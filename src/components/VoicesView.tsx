@@ -319,7 +319,30 @@ export const VoicesView: React.FC<{
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [micLevel, setMicLevel] = useState(0);
   const [micDevices, setMicDevices] = useState<MediaDeviceInfo[]>([]);
-  const [selectedMicDeviceId, setSelectedMicDeviceId] = useState<string>('');
+  const [selectedMicDeviceId, setSelectedMicDeviceId] = useState<string>(() => {
+    try {
+      return localStorage.getItem('vocalai_mic_device_id') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [alwaysAllowMic, setAlwaysAllowMic] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('vocalai_mic_always_allow') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [micDontShowAgain, setMicDontShowAgain] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('vocalai_mic_dont_show_again') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [micPermissionState, setMicPermissionState] = useState<
+    'granted' | 'denied' | 'prompt'
+  >('prompt');
   const [connectedMicLabel, setConnectedMicLabel] = useState<string>('');
   const [micErrorMsg, setMicErrorMsg] = useState<string | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -416,7 +439,7 @@ export const VoicesView: React.FC<{
     }
   };
 
-  const stopMicHardware = () => {
+  const stopMicMeters = () => {
     if (micTimerRef.current) {
       window.clearInterval(micTimerRef.current);
       micTimerRef.current = null;
@@ -429,11 +452,26 @@ export const VoicesView: React.FC<{
       void micAudioCtxRef.current.close().catch(() => {});
       micAudioCtxRef.current = null;
     }
+    setMicLevel(0);
+  };
+
+  const stopMicHardware = () => {
+    stopMicMeters();
     if (micStreamRef.current) {
       micStreamRef.current.getTracks().forEach((t) => t.stop());
       micStreamRef.current = null;
     }
-    setMicLevel(0);
+  };
+
+  const persistAlwaysAllowMic = (allow: boolean, dontShow: boolean) => {
+    setAlwaysAllowMic(allow);
+    setMicDontShowAgain(dontShow);
+    try {
+      localStorage.setItem('vocalai_mic_always_allow', allow ? 'true' : 'false');
+      localStorage.setItem('vocalai_mic_dont_show_again', dontShow ? 'true' : 'false');
+    } catch {
+      // ignore storage errors
+    }
   };
 
   const refreshMicDeviceList = async () => {
@@ -447,16 +485,93 @@ export const VoicesView: React.FC<{
       const devices = await navigator.mediaDevices.enumerateDevices();
       const inputs = devices.filter((d) => d.kind === 'audioinput');
       setMicDevices(inputs);
-      if (!selectedMicDeviceId && inputs.length > 0) {
-        setSelectedMicDeviceId(inputs[0].deviceId);
+      if (inputs.length > 0) {
+        const hasCurrent = inputs.some((d) => d.deviceId === selectedMicDeviceId);
+        if (!selectedMicDeviceId || !hasCurrent) {
+          const preferredId = inputs[0].deviceId;
+          setSelectedMicDeviceId(preferredId);
+          try {
+            if (preferredId) localStorage.setItem('vocalai_mic_device_id', preferredId);
+          } catch {
+            // ignore storage errors
+          }
+        }
       }
     } catch {
       // ignore enumeration errors prior to permission
     }
   };
 
+  const handleAlwaysAllowMicAndHide = async () => {
+    persistAlwaysAllowMic(true, true);
+    setMicErrorMsg(null);
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices?.getUserMedia
+    ) {
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      micStreamRef.current = stream;
+      setMicPermissionState('granted');
+      const track = stream.getAudioTracks()[0];
+      if (track?.label) {
+        setConnectedMicLabel(track.label);
+      }
+      await refreshMicDeviceList();
+      onShowToast(
+        isKm
+          ? 'បានអនុញ្ញាតមេក្រូហ្វូនជានិច្ច ហើយនឹងមិនបង្ហាញការជូនដំណឹងម្ដងទៀតទេ។'
+          : "Microphone set to always allow — this won't show again."
+      );
+    } catch {
+      // Permission preference saved; browser may require user click in address bar if blocked
+    }
+  };
+
   useEffect(() => {
-    if (!showAddModal) return;
+    if (typeof navigator === 'undefined' || !navigator.permissions?.query) return;
+    let cancelled = false;
+    let statusObj: PermissionStatus | null = null;
+    navigator.permissions
+      .query({ name: 'microphone' as PermissionName })
+      .then((status) => {
+        if (cancelled) return;
+        statusObj = status;
+        setMicPermissionState(status.state);
+        if (status.state === 'granted') {
+          setMicErrorMsg(null);
+          void refreshMicDeviceList();
+        }
+        status.onchange = () => {
+          setMicPermissionState(status.state);
+          if (status.state === 'granted') {
+            setMicErrorMsg(null);
+            void refreshMicDeviceList();
+          }
+        };
+      })
+      .catch(() => {
+        // Permissions API query for microphone not supported on this browser
+      });
+    return () => {
+      cancelled = true;
+      if (statusObj) statusObj.onchange = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!showAddModal) {
+      if (
+        mediaRecorderRef.current &&
+        mediaRecorderRef.current.state !== 'inactive'
+      ) {
+        mediaRecorderRef.current.stop();
+      }
+      stopMicHardware();
+      return;
+    }
     void refreshMicDeviceList();
     const md = navigator?.mediaDevices;
     if (!md?.addEventListener) return;
@@ -664,29 +779,46 @@ export const VoicesView: React.FC<{
     setIsConnectingMic(true);
 
     try {
-      const audioConstraint: MediaTrackConstraints | boolean = selectedMicDeviceId
-        ? {
-            deviceId: { exact: selectedMicDeviceId },
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          }
-        : {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          };
+      const existingTrack = micStreamRef.current?.getAudioTracks()[0];
+      const existingMatchesDevice =
+        !selectedMicDeviceId ||
+        existingTrack?.getSettings?.().deviceId === selectedMicDeviceId;
 
       let stream: MediaStream;
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: audioConstraint,
-        });
-      } catch {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (
+        existingTrack &&
+        existingTrack.readyState === 'live' &&
+        existingMatchesDevice
+      ) {
+        stream = micStreamRef.current as MediaStream;
+      } else {
+        stopMicHardware();
+        const audioConstraint: MediaTrackConstraints | boolean = selectedMicDeviceId
+          ? {
+              deviceId: { exact: selectedMicDeviceId },
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            }
+          : {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            };
+
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: audioConstraint,
+          });
+        } catch {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        }
       }
 
       micStreamRef.current = stream;
+      setMicPermissionState('granted');
+      persistAlwaysAllowMic(true, true);
+
       const activeTrack = stream.getAudioTracks()[0];
       const trackLabel =
         activeTrack?.label?.trim() ||
@@ -747,7 +879,11 @@ export const VoicesView: React.FC<{
       recorder.onstop = () => {
         const recordedMime =
           recorder.mimeType || supportedMime || 'audio/webm';
-        stopMicHardware();
+        if (alwaysAllowMic || showAddModal) {
+          stopMicMeters();
+        } else {
+          stopMicHardware();
+        }
         const blob = new Blob(chunks, { type: recordedMime });
         const ext = recordedMime.includes('mp4')
           ? 'm4a'
@@ -778,6 +914,11 @@ export const VoicesView: React.FC<{
       setIsConnectingMic(false);
       stopMicHardware();
       const errName = (err as { name?: string })?.name || '';
+      const isPermissionDenied =
+        errName === 'NotAllowedError' || errName === 'PermissionDeniedError';
+      if (isPermissionDenied) {
+        setMicPermissionState('denied');
+      }
       const msg =
         errName === 'NotFoundError' || errName === 'DevicesNotFoundError'
           ? isKm
@@ -790,8 +931,10 @@ export const VoicesView: React.FC<{
           : isKm
           ? 'សូមអនុញ្ញាតការប្រើប្រាស់មេក្រូហ្វូន (Allow Microphone) ក្នុងកម្មវិធីរុករករបស់អ្នក។'
           : 'Microphone permission denied. Allow microphone access in your browser and try again.';
-      setMicErrorMsg(msg);
-      onShowToast(msg);
+      if (!(isPermissionDenied && micDontShowAgain)) {
+        setMicErrorMsg(msg);
+        onShowToast(msg);
+      }
     }
   };
 
@@ -1714,8 +1857,38 @@ export const VoicesView: React.FC<{
                 </div>
               </div>
 
+              {/* Always-Allow Microphone Preference Banner (dismissible with "Don't show again") */}
+              {!micDontShowAgain && micPermissionState !== 'granted' && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-line/60 text-[11px]">
+                  <span className="text-ink-2">
+                    {isKm
+                      ? 'អនុញ្ញាតមេក្រូហ្វូនជានិច្ច ដើម្បីភ្ជាប់ថតសំឡេងភ្លាមៗ'
+                      : 'Always allow microphone access for instant recording'}
+                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void handleAlwaysAllowMicAndHide()}
+                      className="ctl ctl-dark text-[11px] px-2.5 py-1 cursor-pointer"
+                    >
+                      {isKm ? 'អនុញ្ញាតជានិច្ច' : 'Always allow'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        persistAlwaysAllowMic(alwaysAllowMic, true);
+                        setMicErrorMsg(null);
+                      }}
+                      className="ctl text-[11px] px-2.5 py-1 cursor-pointer"
+                    >
+                      {isKm ? 'កុំបង្ហាញម្ដងទៀត' : "Don't show again"}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Device Microphone Selector + Live Input Level */}
-              {(micDevices.length > 0 || isRecordingMic || micErrorMsg) && (
+              {(micDevices.length > 0 || isRecordingMic || (micErrorMsg && !micDontShowAgain)) && (
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-line/60 text-[11px]">
                   {micDevices.length > 0 && (
                     <div className="flex items-center gap-1.5 min-w-0 flex-1">
@@ -1725,7 +1898,15 @@ export const VoicesView: React.FC<{
                       <select
                         value={selectedMicDeviceId}
                         disabled={isRecordingMic}
-                        onChange={(e) => setSelectedMicDeviceId(e.target.value)}
+                        onChange={(e) => {
+                          const nextId = e.target.value;
+                          setSelectedMicDeviceId(nextId);
+                          try {
+                            localStorage.setItem('vocalai_mic_device_id', nextId);
+                          } catch {
+                            // ignore storage errors
+                          }
+                        }}
                         className="min-w-0 max-w-[240px] truncate px-2 py-1 rounded-lg bg-sunk border border-line text-ink focus:outline-none focus:border-ink disabled:opacity-60"
                       >
                         {micDevices.map((d, idx) => (
@@ -1758,7 +1939,7 @@ export const VoicesView: React.FC<{
                     </div>
                   )}
 
-                  {micErrorMsg && !isRecordingMic && (
+                  {micErrorMsg && !isRecordingMic && !micDontShowAgain && (
                     <span className="text-red-500">{micErrorMsg}</span>
                   )}
                 </div>

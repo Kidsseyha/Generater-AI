@@ -1,5 +1,10 @@
 import { BASE_MODELS, VoiceModelRow } from '../data/moniData';
 
+export interface CharacterCastMember {
+  speaker: string;
+  voiceName: string;
+}
+
 export interface SynthesizedVoiceClip {
   peaks: number[];
   duration: number;
@@ -13,6 +18,7 @@ export interface SynthesizedVoiceClip {
   audioUrl?: string;
   mimeType?: string;
   voiceName?: string;
+  characterCast?: CharacterCastMember[];
 }
 
 export type VoiceAudioClip = SynthesizedVoiceClip;
@@ -169,6 +175,12 @@ export interface VoiceSynthesisOptions {
   voiceName?: 'Kore' | 'Zephyr' | 'Puck' | 'Charon' | 'Fenrir';
   avoidVoice?: string;
   avoidModelId?: string;
+  multiCharacter?: boolean;
+  characterVoices?: Array<{
+    modelId?: string;
+    voiceName?: 'Kore' | 'Zephyr' | 'Puck' | 'Charon' | 'Fenrir';
+    style?: string;
+  }>;
 }
 
 export async function synthesizeRealVoiceClip(
@@ -203,6 +215,8 @@ export async function synthesizeRealVoiceClip(
       lang: options?.lang ?? undefined,
       avoidVoice: options?.avoidVoice,
       avoidModelId: options?.avoidModelId,
+      multiCharacter: options?.multiCharacter,
+      characterVoices: options?.characterVoices,
     }),
   });
 
@@ -236,6 +250,9 @@ export async function synthesizeRealVoiceClip(
     audioUrl,
     mimeType,
     voiceName: payload.voiceName,
+    characterCast: Array.isArray(payload.characterCast)
+      ? payload.characterCast
+      : undefined,
   };
 }
 
@@ -345,6 +362,7 @@ class KhmerProsodySynthesizer {
   }
 
   public seek(fraction: number, clip: SynthesizedVoiceClip): void {
+    const safeFrac = Math.max(0, Math.min(1, fraction));
     if (
       this.audioEl &&
       this.currentUrl === clip.audioUrl &&
@@ -353,9 +371,9 @@ class KhmerProsodySynthesizer {
     ) {
       this.audioEl.currentTime = Math.max(
         0,
-        Math.min(this.audioEl.duration - 0.05, fraction * this.audioEl.duration)
+        Math.min(Math.max(0, this.audioEl.duration - 0.02), safeFrac * this.audioEl.duration)
       );
-      this.onProgressCb?.(fraction);
+      this.onProgressCb?.(safeFrac);
     }
   }
 
@@ -446,9 +464,9 @@ class KhmerProsodySynthesizer {
     this.onCompleteCb = onComplete ?? null;
 
     const targetFrac =
-      options?.startFraction &&
+      options?.startFraction !== undefined &&
       options.startFraction > 0 &&
-      options.startFraction < 0.98
+      options.startFraction <= 0.995
         ? options.startFraction
         : 0;
     let seekApplied = targetFrac === 0;
@@ -459,9 +477,9 @@ class KhmerProsodySynthesizer {
         Number.isFinite(audio.duration) &&
         audio.duration > 0
       ) {
-        audio.currentTime = Math.min(
-          audio.duration - 0.05,
-          targetFrac * audio.duration
+        audio.currentTime = Math.max(
+          0,
+          Math.min(Math.max(0, audio.duration - 0.02), targetFrac * audio.duration)
         );
         seekApplied = true;
       }

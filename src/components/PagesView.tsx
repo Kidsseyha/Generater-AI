@@ -1534,16 +1534,16 @@ export const StudioView: React.FC<{
                 isPlaying={isPlaying}
                 progress={progress}
                 onTogglePlay={handleTogglePlay}
-                onSeek={(frac) => {
+                onSeek={(frac, commit = true) => {
                   if (!clip) return;
                   if (!clip.audioUrl) {
-                    void handleSynthesize();
+                    if (commit) void handleSynthesize();
                     return;
                   }
                   setProgress(frac);
                   if (isPlaying) {
                     voiceSynth.seek(frac, clip);
-                  } else {
+                  } else if (commit) {
                     setIsPlaying(true);
                     voiceSynth.play(
                       clip,

@@ -5,7 +5,10 @@ export type ScriptType =
   | 'conversational'
   | 'emotional'
   | 'news'
-  | 'storytelling';
+  | 'storytelling'
+  | 'movie';
+
+export type StoryLength = 'short' | 'long';
 
 export interface ScriptTypeInfo {
   labelKm?: string;
@@ -18,6 +21,8 @@ export interface ScriptRequestBody {
   uiLang?: 'km' | 'en';
   currentText?: string;
   scriptType?: ScriptType;
+  storyLength?: StoryLength;
+  topic?: string;
   scriptTypeInfo?: ScriptTypeInfo;
   stream?: boolean;
 }
@@ -75,10 +80,37 @@ const SCRIPT_THEMES_BY_TYPE: Record<ScriptType, string[]> = {
     'recent cultural, sports, or tourism news development worth broadcasting in a news bulletin',
   ],
   storytelling: [
-    'an atmospheric folk-inspired tale opening at dawn beside Angkor Wat',
-    'a vivid short narrative about a fisherman navigating the Mekong river under golden evening skies',
-    'a captivating mystery opening in an old quiet library during a tropical thunderstorm',
-    'a soothing traditional story about courage, kindness, and family heritage across generations',
+    'an atmospheric folk-inspired tale at dawn beside Angkor Wat with 3 characters (សុភា, ដារ៉ា, តាគ្រូ)',
+    'a vivid narrative on the Mekong river under golden evening skies with 3 characters (ដារ៉ា, ម៉ាលី, សំណាង)',
+    'a captivating mystery in an old quiet library during a tropical thunderstorm involving 3 characters (សុភ័ក្ត្រ, រតនា, លោកគ្រូ)',
+    'a heartfelt family heritage story with 3 characters (លោកយាយ, បុប្ផា, វណ្ណៈ) sharing courage and kindness',
+    'a warm lantern-lit village market tale with 3 characters (នារី, សំណាង, តាគ្រូ) discovering an ancient craft',
+    'a mountain forest journey at misty sunrise with 3 characters (តាគ្រូ, កញ្ញា, វិបុល) seeking a hidden waterfall',
+  ],
+  movie: [
+    'a gripping cinema drama scene with 3 characters (សូភីយ៉ា, ដារ៉ា, ម៉ាលី) reuniting at a rainy Phnom Penh station over an urgent secret',
+    'a suspenseful mystery movie confrontation between 2 characters (វណ្ណៈ, បុប្ផា) inside an ancient candlelit gallery',
+    'an emotional movie scene with 3 characters (ម្ដាយ, រិទ្ធី, នារី) sharing a life-changing promise before sunrise',
+    'an adventure film scene with 3 characters (ដារ៉ា, ម៉ាលី, សំណាង) racing against rising river waters to protect a sacred heirloom',
+    'a dramatic courtroom or detective thriller scene with 3 characters (ស៊ើបអង្កេត, ពេជ្រ, កញ្ញា) uncovering a long-hidden truth',
+    'a heartfelt coming-of-age cinema scene with 3 characters (លោកពូ, វាសនា, សុភា) on the final night before leaving home',
+  ],
+};
+
+const STORY_THEMES_EN: Record<'storytelling' | 'movie', string[]> = {
+  storytelling: [
+    'an atmospheric folk-inspired tale at dawn beside Angkor Wat with 3 characters (Sophea, Dara, Elder)',
+    'a vivid narrative on the Mekong river under golden evening skies with 3 characters (Dara, Maly, Samnang)',
+    'a captivating mystery in an old quiet library during a tropical thunderstorm involving 3 characters (Daniel, Maya, Keeper)',
+    'a heartfelt family heritage story with 3 characters (Grandmother, Clara, Leo) sharing courage and kindness',
+    'a coastal lighthouse tale at twilight with 3 characters (Hannah, Sam, Captain) braving an unexpected storm',
+  ],
+  movie: [
+    'a gripping cinema drama scene with 3 characters (Sophie, Marcus, Elena) reuniting at a rainy train station over an urgent secret',
+    'a suspenseful mystery movie confrontation between 2 characters (Detective Cole, Evelyn) inside a candlelit gallery',
+    'an emotional movie scene with 3 characters (Mother, Liam, Maya) sharing a life-changing promise before sunrise',
+    'an adventure film scene with 3 characters (Alex, Sam, Priya) racing against rising river waters to save a lost artifact',
+    'a tense sci-fi or thriller movie scene with 3 characters (Captain Reyes, Dr. Lin, Noah) receiving a mysterious midnight signal',
   ],
 };
 
@@ -90,7 +122,9 @@ const SCRIPT_INSTRUCTIONS_BY_TYPE: Record<ScriptType, string> = {
   news:
     'Genre: Broadcast News (ព័ត៌មាន). Act as a professional TV/radio news anchor delivering a real, current news bulletin based on grounded facts. Sound clear, credible, objective, and authoritative. Do NOT include [laughs], slang, or fictional stories.',
   storytelling:
-    'Genre: Storytelling / Narration (និទានរឿង). Sound vivid, immersive, and captivating like an audiobook narrator setting a rich scene. Optionally include 1 fitting narrative cue like [sighs] or [gasps].',
+    'Genre: Storytelling with Characters. Line 1 MUST show ONLY the short story title (NO narrator summary paragraph). Lines 2+ MUST feature 2 to 3 distinct named speaking characters interacting directly so each gets a separate voice actor. Do NOT write "អ្នកនិទាន៖" or "Narrator:" lines. Optionally include 1-2 vocal cues like [sighs] or [gasps].',
+  movie:
+    'Genre: Story Movie / Cinema Script. Line 1 MUST show ONLY the short story/movie title (NO narrator summary paragraph). Lines 2+ MUST feature 2 to 3 clearly named characters interacting dramatically on separate lines ("CharacterName: line"). Do NOT write "អ្នកនិទាន៖" or "Narrator:" lines. Plain text only, NO markdown. Include 1-2 vocal acting cues like [sighs], [gasps], or [chuckles].',
 };
 
 function buildPromptAndConfig(body: ScriptRequestBody) {
@@ -99,19 +133,31 @@ function buildPromptAndConfig(body: ScriptRequestBody) {
     body?.scriptType === 'emotional' ||
     body?.scriptType === 'news' ||
     body?.scriptType === 'storytelling' ||
+    body?.scriptType === 'movie' ||
     body?.scriptType === 'conversational'
       ? body.scriptType
       : 'conversational';
+  const isStoryOrMovie = scriptType === 'storytelling' || scriptType === 'movie';
+  const storyLength: StoryLength =
+    body?.storyLength === 'long' ? 'long' : 'short';
   const currentText =
     typeof body?.currentText === 'string' ? body.currentText.trim() : '';
+  const customTopic =
+    typeof body?.topic === 'string' ? body.topic.trim().slice(0, 300) : '';
 
-  const themes = SCRIPT_THEMES_BY_TYPE[scriptType];
+  const themes =
+    lang === 'en' && isStoryOrMovie
+      ? STORY_THEMES_EN[scriptType]
+      : SCRIPT_THEMES_BY_TYPE[scriptType];
   const theme = themes[Math.floor(Math.random() * themes.length)];
 
   const clientTypeInfo = body?.scriptTypeInfo;
-  const typeLabel = [clientTypeInfo?.labelKm, clientTypeInfo?.labelEn]
-    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-    .join(' / ');
+  const typeLabel =
+    lang === 'en'
+      ? clientTypeInfo?.labelEn?.trim() || scriptType
+      : [clientTypeInfo?.labelKm, clientTypeInfo?.labelEn]
+          .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+          .join(' / ');
   const extraGuidance =
     typeof clientTypeInfo?.guidance === 'string' &&
     clientTypeInfo.guidance.trim().length > 0
@@ -120,23 +166,41 @@ function buildPromptAndConfig(body: ScriptRequestBody) {
 
   const languageRequirement =
     lang === 'km'
-      ? 'Language: natural everyday Cambodian Khmer (អក្សរខ្មែរ).'
+      ? 'Language: 100% natural Cambodian Khmer (អក្សរខ្មែរ), including Khmer character names (e.g. សុភា៖, ដារ៉ា៖, រតនា៖).'
       : lang === 'en'
-      ? 'Language: natural spoken English.'
-      : 'Language: primarily natural Cambodian Khmer (អក្សរខ្មែរ), optionally 1-2 brief English words if natural.';
+      ? 'Language: 100% natural spoken English ONLY—use English character names (e.g. Sophie:, Marcus:, Elena:) and ZERO Khmer characters.'
+      : 'Language: primarily natural Cambodian Khmer (អក្សរខ្មែរ) with Khmer character names (e.g. ដារ៉ា៖, ម៉ាលី៖, សំណាង៖), optionally 1-2 brief English words if natural.';
 
   const avoidRepeatNote = currentText
     ? `Avoid repeating: "${currentText.slice(0, 120)}".`
     : '';
 
-  const systemInstruction =
-    'Expert voiceover scriptwriter. Follow the requested genre. Output ONLY 2-3 natural spoken sentences (25-55 words) ready to read aloud—no quotes, labels, markdown, or URLs.';
+  const lengthRule = isStoryOrMovie
+    ? storyLength === 'long'
+      ? 'Length: Line 1 = short title ONLY, followed by LONG STORY (7-9 character dialogue lines, ~140-220 words) developing a complete dramatic scene with beginning, turning point, and emotional ending.'
+      : 'Length: Line 1 = short title ONLY, followed by SHORT STORY (4-5 crisp character dialogue lines, ~50-90 words) forming a complete, punchy multi-character mini-scene.'
+    : 'Output ONLY 2-3 natural spoken sentences (25-55 words).';
+
+  const characterRule = isStoryOrMovie
+    ? lang === 'en'
+      ? 'MANDATORY FORMAT: Line 1 MUST be ONLY "Story Title: <3-7 word title>". Every following line MUST start with "CharacterName: " for 2 or 3 distinct English-named characters. NEVER include "Narrator:" or an opening summary paragraph. Plain text only—NO markdown **, NO bullets, NO # headings, NO URLs.'
+      : 'MANDATORY FORMAT: Line 1 MUST be ONLY "ចំណងជើងនៃរឿងនិទាន៖ <ចំណងជើងខ្លី ៣-៨ ពាក្យ>". Every following line MUST start with "ឈ្មោះតួអង្គ៖ " for 2 or 3 distinct named Khmer characters. NEVER include "អ្នកនិទាន៖" or an opening narrator summary paragraph. Plain text only—NO markdown **, NO bullets, NO # headings, NO URLs.'
+    : 'Ready to read aloud—no quotes, labels, markdown, or URLs.';
+
+  const systemInstruction = `Expert voiceover & movie scriptwriter. Follow the requested genre strictly. ${lengthRule} ${characterRule}`;
+
+  const topicPromptLine = customTopic
+    ? `Topic (USER PROVIDED—write the script directly around this exact topic/idea): ${customTopic}.`
+    : `Topic: ${theme}.`;
 
   const prompt = [
     typeLabel ? `Type: ${typeLabel}.` : '',
+    isStoryOrMovie
+      ? `Story Length Mode: ${storyLength === 'long' ? 'Long Story' : 'Short Story'}. Start Line 1 with ONLY the story title label, then 2-3 named characters speaking directly.`
+      : '',
     SCRIPT_INSTRUCTIONS_BY_TYPE[scriptType],
     extraGuidance ? `Style: ${extraGuidance}` : '',
-    `Topic: ${theme}.`,
+    topicPromptLine,
     scriptType === 'news'
       ? 'Use current grounded news search facts for an accurate timely report.'
       : '',
@@ -151,14 +215,26 @@ function buildPromptAndConfig(body: ScriptRequestBody) {
       ? (['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const)
       : (['gemini-3.1-flash-lite', 'gemini-4-hydrogen'] as const);
 
-  return { scriptType, systemInstruction, prompt, modelsToTry };
+  const maxTokens =
+    isStoryOrMovie && storyLength === 'long'
+      ? 1024
+      : isStoryOrMovie
+      ? 450
+      : scriptType === 'news'
+      ? 640
+      : 320;
+
+  return { scriptType, storyLength, systemInstruction, prompt, modelsToTry, maxTokens };
 }
 
 function cleanScriptText(raw: string): string {
   return raw
     .trim()
-    .replace(/^["'“”«»]+|["'“”«»]+$/g, '')
     .replace(/\*\*|__/g, '')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^[\-\*•]\s+/gm, '')
+    .replace(/^["'“”«»]+|["'“”«»]+$/g, '')
+    .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
 
@@ -200,7 +276,7 @@ export async function streamScriptRequest(
     return;
   }
 
-  const { scriptType, systemInstruction, prompt, modelsToTry } =
+  const { scriptType, systemInstruction, prompt, modelsToTry, maxTokens } =
     buildPromptAndConfig(body);
   let lastError: unknown = null;
 
@@ -217,7 +293,7 @@ export async function streamScriptRequest(
     const runStream = async (withSearch: boolean) => {
       const config: Record<string, unknown> = {
         systemInstruction,
-        maxOutputTokens: withSearch ? 640 : 320,
+        maxOutputTokens: withSearch ? Math.max(640, maxTokens) : maxTokens,
         thinkingConfig: {
           thinkingLevel: isGemini4 ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL,
         },
@@ -313,7 +389,7 @@ export async function processScriptRequest(
     };
   }
 
-  const { scriptType, systemInstruction, prompt, modelsToTry } =
+  const { scriptType, systemInstruction, prompt, modelsToTry, maxTokens } =
     buildPromptAndConfig(body);
   let lastError: unknown = null;
 
@@ -330,7 +406,7 @@ export async function processScriptRequest(
     const runGenerate = async (withSearch: boolean) => {
       const config: Record<string, unknown> = {
         systemInstruction,
-        maxOutputTokens: withSearch ? 640 : 320,
+        maxOutputTokens: withSearch ? Math.max(640, maxTokens) : maxTokens,
         thinkingConfig: {
           thinkingLevel: isGemini4 ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL,
         },

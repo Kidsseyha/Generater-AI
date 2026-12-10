@@ -190,8 +190,15 @@ interface WaveformPlayerProps {
   progress: number;
   nudgePlay?: boolean;
   onTogglePlay: () => void;
-  onSeek: (fraction: number) => void;
+  onSeek: (fraction: number, commit?: boolean) => void;
   lang: 'km' | 'en';
+}
+
+function formatAudioSeconds(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
 export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
@@ -205,15 +212,72 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
   lang,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
+  const isDraggingRef = useRef(false);
+  const [isDragging, setIsDragging] = useState(false);
+  const [hoverFrac, setHoverFrac] = useState<number | null>(null);
 
-  const handleBarClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!containerRef.current || !clip) return;
+  const getFractionFromClientX = (clientX: number): number => {
+    if (!containerRef.current) return 0;
     const rect = containerRef.current.getBoundingClientRect();
-    const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    onSeek(frac);
+    if (rect.width <= 0) return 0;
+    return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!clip) return;
+    e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if capture is unavailable
+    }
+    isDraggingRef.current = true;
+    setIsDragging(true);
+    const frac = getFractionFromClientX(e.clientX);
+    setHoverFrac(frac);
+    onSeek(frac, false);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!clip) return;
+    const frac = getFractionFromClientX(e.clientX);
+    setHoverFrac(frac);
+    if (isDraggingRef.current) {
+      onSeek(frac, false);
+    }
+  };
+
+  const finishScrub = (e: React.PointerEvent<HTMLDivElement>, commit: boolean) => {
+    if (!isDraggingRef.current) return;
+    isDraggingRef.current = false;
+    setIsDragging(false);
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+    if (commit && clip) {
+      const frac = getFractionFromClientX(e.clientX);
+      onSeek(frac, true);
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!clip) return;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      e.stopPropagation();
+      const step = e.key === 'ArrowRight' ? 0.05 : -0.05;
+      const nextFrac = Math.max(0, Math.min(1, progress + step));
+      onSeek(nextFrac, true);
+    }
   };
 
   const peaks = clip?.peaks ?? Array.from({ length: 52 }, () => 0.12);
+  const clampedProgress = Math.max(0, Math.min(1, progress));
+  const activePreviewFrac = isDragging ? clampedProgress : hoverFrac;
 
   return (
     <div className="flex items-center gap-3">
@@ -273,12 +337,36 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
 
       <div
         ref={containerRef}
-        onClick={handleBarClick}
-        className="flex-1 min-w-0 h-9 flex items-center justify-between gap-[2px] cursor-pointer select-none py-1"
+        role="slider"
+        tabIndex={clip ? 0 : -1}
+        aria-label={lang === 'km' ? 'ទីតាំងសំឡេង (អូសដើម្បីប្ដូរទីតាំង)' : 'Audio position (drag or click to move)'}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(clampedProgress * 100)}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={(e) => finishScrub(e, true)}
+        onPointerCancel={(e) => finishScrub(e, false)}
+        onPointerLeave={() => {
+          if (!isDraggingRef.current) setHoverFrac(null);
+        }}
+        onKeyDown={handleKeyDown}
+        title={
+          clip
+            ? lang === 'km'
+              ? 'ចុច ឬអូសដើម្បីផ្លាស់ទីសំឡេងទៅកន្លែងដែលអ្នកចង់បាន'
+              : 'Click or drag anywhere to move audio position'
+            : undefined
+        }
+        className={`relative flex-1 min-w-0 h-9 flex items-center justify-between gap-[2px] select-none touch-none py-1 group ${
+          clip ? 'cursor-grab active:cursor-grabbing' : 'cursor-default'
+        }`}
       >
         {peaks.map((peak, idx) => {
           const barFrac = idx / peaks.length;
-          const isPlayed = progress > barFrac;
+          const isPlayed = clampedProgress > barFrac;
+          const isHoverAhead =
+            hoverFrac !== null && !isPlayed && hoverFrac > barFrac;
           const heightPx = Math.max(4, Math.round(peak * 30));
           return (
             <div
@@ -289,17 +377,51 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
                 minWidth: '2px',
                 backgroundColor: isPlayed
                   ? 'var(--color-wave)'
+                  : isHoverAhead
+                  ? 'var(--color-ink-3)'
                   : 'var(--color-ink-4)',
               }}
             />
           );
         })}
+
+        {clip && (clampedProgress > 0 || isPlaying || isDragging) && (
+          <div
+            className="pointer-events-none absolute top-0.5 bottom-0.5 w-[2px] bg-ink rounded-full"
+            style={{ left: `calc(${clampedProgress * 100}% - 1px)` }}
+          >
+            <span
+              className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 left-1/2 rounded-full bg-ink border-2 border-surface shadow-xs transition-transform ${
+                isDragging ? 'w-3.5 h-3.5 scale-110' : 'w-2.5 h-2.5 group-hover:scale-125'
+              }`}
+            />
+          </div>
+        )}
+
+        {clip && activePreviewFrac !== null && (
+          <span
+            className="pointer-events-none absolute -top-5 -translate-x-1/2 px-1.5 py-0.5 rounded bg-ink text-surface text-[10px] font-mono tabular-nums whitespace-nowrap shadow-xs z-10"
+            style={{
+              left: `${Math.max(8, Math.min(92, activePreviewFrac * 100))}%`,
+            }}
+          >
+            {formatAudioSeconds(activePreviewFrac * clip.duration)} /{' '}
+            {formatAudioSeconds(clip.duration)}
+          </span>
+        )}
       </div>
     </div>
   );
 };
 
-type ScriptGenreType = 'conversational' | 'emotional' | 'news' | 'storytelling';
+type ScriptGenreType =
+  | 'conversational'
+  | 'emotional'
+  | 'news'
+  | 'storytelling'
+  | 'movie';
+
+type StoryLengthMode = 'short' | 'long';
 
 const SCRIPT_TYPE_PROFILES: Record<
   ScriptGenreType,
@@ -341,14 +463,47 @@ const SCRIPT_TYPE_PROFILES: Record<
   },
   storytelling: {
     id: 'storytelling',
-    labelKm: 'និទានរឿង',
-    labelEn: 'Storytelling',
+    labelKm: 'និទានរឿង (២–៣ តួអង្គ)',
+    labelEn: 'Storytelling (2–3 chars)',
     guidance:
-      'Write a vivid, atmospheric short story or narrative opening with rich scene setting, engaging characters, and expressive storytelling pacing.',
-    styleHint: 'vivid, expressive storytelling narration with natural pacing',
+      'Start Line 1 with ONLY the short story title ("ចំណងជើងនៃរឿងនិទាន៖ ..." or "Story Title: ...") with NO narrator summary paragraph, followed by 2 to 3 distinct named characters speaking directly.',
+    styleHint: 'dramatic story announcement for the title, followed by vivid multi-character storytelling voices',
     category: 'narration',
   },
+  movie: {
+    id: 'movie',
+    labelKm: 'រឿងកុន (២–៣ តួអង្គ)',
+    labelEn: 'Story Movie (2–3 chars)',
+    guidance:
+      'Start Line 1 with ONLY the short story/movie title ("ចំណងជើងនៃរឿងនិទាន៖ ..." or "Story Title: ...") with NO narrator summary paragraph, followed by 2 to 3 clearly named characters speaking dramatic dialogue with cues like [sighs] or [gasps].',
+    styleHint: 'cinematic story announcement for the title, followed by dramatic character dialogue voices',
+    category: 'expressive',
+  },
 };
+
+function extractDetectedCharacters(text: string): string[] {
+  const speakers: string[] = [];
+  const seen = new Set<string>();
+  const lines = text.split(/\r?\n+/).map((l) => l.trim()).filter(Boolean);
+  for (const line of lines) {
+    const match = line.match(/^([^\n:៖]{1,30}?)\s*[:៖]\s*(.+)$/);
+    if (!match) continue;
+    const rawName = match[1].trim();
+    const lower = rawName.toLowerCase();
+    if (
+      !rawName ||
+      lower === 'http' ||
+      lower === 'https' ||
+      /^\d+$/.test(rawName) ||
+      seen.has(lower)
+    ) {
+      continue;
+    }
+    seen.add(lower);
+    speakers.push(rawName);
+  }
+  return speakers;
+}
 
 type HumanDeliveryMode = 'real-human' | 'warm-intimate' | 'lively-chat';
 
@@ -401,6 +556,8 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
   );
   const [selectedVoiceAId, setSelectedVoiceAId] = useState<string>('kiri-kunthea');
   const [selectedVoiceBId, setSelectedVoiceBId] = useState<string>('kiri-vannak');
+  const [selectedStoryVoice2Id, setSelectedStoryVoice2Id] = useState<string>('kiri-vannak');
+  const [selectedStoryVoice3Id, setSelectedStoryVoice3Id] = useState<string>('kiri-nita');
   const [pair, setPair] = useState<[VoiceModel, VoiceModel]>(() => {
     const voices = getAllSystemVoices();
     const vA = voices.find((v) => v.id === 'kiri-kunthea');
@@ -424,6 +581,8 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
   const [isGeneratingScript, setIsGeneratingScript] = useState<boolean>(false);
   const [voicesDirty, setVoicesDirty] = useState<boolean>(false);
   const [scriptType, setScriptType] = useState<ScriptGenreType>('conversational');
+  const [storyLength, setStoryLength] = useState<StoryLengthMode>('short');
+  const [scriptTopic, setScriptTopic] = useState<string>('');
   const [scriptSources, setScriptSources] = useState<{ uri: string; title: string }[]>([]);
   const scriptTypeSelectRef = useRef<HTMLSelectElement | null>(null);
 
@@ -572,29 +731,6 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
             setHeardB(true);
           }
           setPlayingSide(null);
-
-          // Automatically advance from A to B on sequential replay or first listen
-          if (side === 'A' && (chainToB || !heardB)) {
-            window.setTimeout(() => {
-              const clipB = clipsRef.current[1];
-              if (clipB) {
-                setPlayingSide('B');
-                setProgressB(0);
-                voiceSynth.play(
-                  clipB,
-                  (pB) => {
-                    setProgressB(pB);
-                    if (pB > 0.25) setHeardB(true);
-                  },
-                  () => {
-                    setProgressB(1);
-                    setHeardB(true);
-                    setPlayingSide(null);
-                  }
-                );
-              }
-            }, 320);
-          }
         },
         {
           startFraction: effectiveStart,
@@ -602,7 +738,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         }
       );
     },
-    [clips, playingSide, progressA, progressB, heardB]
+    [clips, playingSide, progressA, progressB]
   );
 
   const pickNextSentence = useCallback(
@@ -632,8 +768,10 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       revokeVoiceClip(clipsRef.current[1]);
       setClips([null, null]);
 
+      const prevCustomMode = customMode;
       let sentence: KhmerSentence;
-      const trimmed = overrideText !== undefined ? overrideText.trim() : '';
+      const trimmed =
+        overrideText !== undefined ? overrideText.trim().slice(0, 3000) : '';
       if (!forceNextSample && trimmed.length >= 2) {
         sentence = extractSentenceInfo(trimmed, activeSentence);
         setCustomText(trimmed);
@@ -673,34 +811,56 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       const styleB = [resolvedB.sysVoice?.stylePrompt, deliveryB, sentence.style]
         .filter(Boolean)
         .join('. ');
+      const detectedChars = extractDetectedCharacters(sentence.text);
+      const isMultiCharStory =
+        scriptType === 'storytelling' ||
+        scriptType === 'movie' ||
+        detectedChars.length >= 2;
+
+      const resolvedV2 = resolveVoiceModelForSide(selectedStoryVoice2Id, randomPair[1]);
+      const resolvedV3 = resolveVoiceModelForSide(selectedStoryVoice3Id, randomPair[0]);
+      const characterVoices = isMultiCharStory
+        ? [
+            {
+              modelId: newPair[0].id,
+              voiceName: resolvedA.sysVoice?.voiceName,
+              style: resolvedA.sysVoice?.stylePrompt || styleA || undefined,
+            },
+            selectedStoryVoice2Id !== 'auto'
+              ? {
+                  modelId: resolvedV2.model.id,
+                  voiceName: resolvedV2.sysVoice?.voiceName,
+                  style: resolvedV2.sysVoice?.stylePrompt,
+                }
+              : {},
+            selectedStoryVoice3Id !== 'auto'
+              ? {
+                  modelId: resolvedV3.model.id,
+                  voiceName: resolvedV3.sysVoice?.voiceName,
+                  style: resolvedV3.sysVoice?.stylePrompt,
+                }
+              : {},
+          ]
+        : undefined;
 
       try {
-        const [clipA, clipB] = await Promise.all([
-          synthesizeRealVoiceClip(newPair[0].id, sentence.text, 'A', {
-            voiceName: resolvedA.sysVoice?.voiceName,
-            style: styleA || sentence.style,
-            category: sentence.category,
-            lang: sentence.lang,
-          }),
-          synthesizeRealVoiceClip(newPair[1].id, sentence.text, 'B', {
-            voiceName: resolvedB.sysVoice?.voiceName,
-            style: styleB || sentence.style,
-            category: sentence.category,
-            lang: sentence.lang,
-            avoidModelId:
-              selectedVoiceBId === 'auto' ? newPair[0].id : undefined,
-          }),
-        ]);
+        const clipA = await synthesizeRealVoiceClip(newPair[0].id, sentence.text, 'A', {
+          voiceName: resolvedA.sysVoice?.voiceName,
+          style: styleA || sentence.style,
+          category: sentence.category,
+          lang: sentence.lang,
+          multiCharacter: isMultiCharStory,
+          characterVoices,
+        });
         if (requestSeqRef.current !== seqId) {
           revokeVoiceClip(clipA);
-          revokeVoiceClip(clipB);
           return;
         }
 
-        setClips([clipA, clipB]);
+        setClips([clipA, null]);
         setPhase('listen');
 
-        // Auto-start playback of Voice A -> Voice B
+        // Auto-start playback of the synthesized voice
         window.setTimeout(() => {
           if (requestSeqRef.current !== seqId) return;
           setPlayingSide('A');
@@ -714,28 +874,6 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               setProgressA(1);
               setHeardA(true);
               setPlayingSide(null);
-              window.setTimeout(() => {
-                if (requestSeqRef.current !== seqId) return;
-                setPlayingSide('B');
-                voiceSynth.play(
-                  clipB,
-                  (pB) => {
-                    setProgressB(pB);
-                    if (pB > 0.25) setHeardB(true);
-                  },
-                  () => {
-                    setProgressB(1);
-                    setHeardB(true);
-                    setPlayingSide(null);
-                  },
-                  {
-                    onAutoplayBlocked: () => {
-                      setPlayingSide(null);
-                      setNudgeSide('B');
-                    },
-                  }
-                );
-              }, 300);
             },
             {
               onAutoplayBlocked: () => {
@@ -752,19 +890,26 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
             ? err.message
             : 'Unable to synthesize speech audio.';
         setSynthError(message);
+        if (prevCustomMode || trimmed.length >= 2) {
+          setCustomMode(true);
+        }
         setPhase('idle');
         onShowToast(message);
       }
     },
     [
       activeSentence,
+      customMode,
       pickNextSentence,
       pickRandomPair,
       resolveVoiceModelForSide,
       selectedVoiceAId,
       selectedVoiceBId,
+      selectedStoryVoice2Id,
+      selectedStoryVoice3Id,
       humanModeA,
       humanModeB,
+      scriptType,
       stopAudio,
       onShowToast,
     ]
@@ -777,7 +922,8 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       rawSelectVal === 'conversational' ||
       rawSelectVal === 'emotional' ||
       rawSelectVal === 'news' ||
-      rawSelectVal === 'storytelling'
+      rawSelectVal === 'storytelling' ||
+      rawSelectVal === 'movie'
         ? rawSelectVal
         : scriptType;
     if (activeType !== scriptType) {
@@ -788,9 +934,19 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     setIsGeneratingScript(true);
     setSynthError(null);
     setScriptSources([]);
+    setVoicesDirty(false);
     requestSeqRef.current++;
     stopAudio();
     clearAutoTimer();
+    revokeVoiceClip(clipsRef.current[0]);
+    revokeVoiceClip(clipsRef.current[1]);
+    setClips([null, null]);
+    setProgressA(0);
+    setProgressB(0);
+    setHeardA(false);
+    setHeardB(false);
+    setCustomMode(true);
+    setPhase('idle');
 
     const applyFinalScript = (
       nextScriptRaw: string,
@@ -837,6 +993,11 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
           uiLang: lang,
           currentText: customText.slice(0, 120),
           scriptType: activeType,
+          storyLength:
+            activeType === 'storytelling' || activeType === 'movie'
+              ? storyLength
+              : 'short',
+          topic: scriptTopic.trim() || undefined,
           scriptTypeInfo: {
             labelKm: typeProfile.labelKm,
             labelEn: typeProfile.labelEn,
@@ -943,7 +1104,10 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     lang,
     customText,
     scriptType,
+    storyLength,
+    scriptTopic,
     stopAudio,
+    clearAutoTimer,
     isKm,
     onShowToast,
   ]);
@@ -980,6 +1144,23 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       }
     },
     [pair, resolveVoiceModelForSide, phase, stopAudio]
+  );
+
+  const handleSelectStoryVoice = useCallback(
+    (slot: 2 | 3, nextVoiceId: string) => {
+      if (slot === 2) setSelectedStoryVoice2Id(nextVoiceId);
+      else setSelectedStoryVoice3Id(nextVoiceId);
+
+      if (phase === 'listen' || phase === 'revealed') {
+        stopAudio();
+        revokeVoiceClip(clipsRef.current[0]);
+        setClips([null, null]);
+        setProgressA(0);
+        setHeardA(false);
+        setVoicesDirty(true);
+      }
+    },
+    [phase, stopAudio]
   );
 
   const handleVote = useCallback(
@@ -1057,38 +1238,15 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         return;
       }
 
-      if (e.key === 'ArrowLeft') {
-        e.preventDefault();
-        if (phase === 'listen') handleVote('A');
-      } else if (e.key === 'ArrowRight') {
-        e.preventDefault();
-        if (phase === 'listen') handleVote('B');
-      } else if (e.key === 't' || e.key === 'T') {
-        if (phase === 'listen' && activeSentence.category === 'expressive') {
-          e.preventDefault();
-          handleVote('tie');
-        }
-      } else if (e.key === ' ') {
+      if (e.key === ' ') {
         if (phase === 'listen' || phase === 'revealed') {
           e.preventDefault();
-          if (playingSide) {
-            playClip(playingSide);
-          } else if (progressA > 0.01 && progressA < 0.98) {
-            playClip('A');
-          } else if (progressB > 0.01 && progressB < 0.98) {
-            playClip('B');
-          } else if (!heardA) {
-            playClip('A');
-          } else if (!heardB) {
-            playClip('B');
-          } else {
-            playClip('A');
-          }
+          playClip('A');
         }
       } else if (e.key === 'r' || e.key === 'R') {
         if (phase === 'listen' || phase === 'revealed') {
           e.preventDefault();
-          playClip('A', clips[0], true, 0);
+          playClip('A', clips[0], false, 0);
         }
       } else if (e.key === 'Enter') {
         if (phase === 'revealed') {
@@ -1209,31 +1367,6 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               </button>
             )}
 
-            {phase === 'idle' && (
-              <button
-                type="button"
-                onClick={() => {
-                  const trimmed = customText.trim();
-                  if (trimmed.length > 0 && trimmed.length < 2) {
-                    onShowToast(
-                      isKm
-                        ? 'សូមបញ្ចូលយ៉ាងតិច ២ តួអក្សរ ឬជ្រើសប្រយោគគំរូ'
-                        : 'Enter at least 2 characters or pick a sample sentence'
-                    );
-                    return;
-                  }
-                  startRound(trimmed.length >= 2 ? customText : undefined);
-                }}
-                disabled={phase !== 'idle'}
-                className="ctl ctl-dark"
-              >
-                <svg width="9" height="10" viewBox="0 0 9 10" fill="currentColor">
-                  <path d="M1 1.3a.6.6 0 0 1 .92-.5l6.2 3.7a.6.6 0 0 1 0 1l-6.2 3.7A.6.6 0 0 1 1 8.7V1.3Z" />
-                </svg>
-                {isKm ? 'ចាប់ផ្ដើម' : 'Start'}
-              </button>
-            )}
-
             <select
               ref={scriptTypeSelectRef}
               aria-label={isKm ? 'ប្រភេទស្គ្រីប' : 'Script type'}
@@ -1255,11 +1388,40 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 const item = SCRIPT_TYPE_PROFILES[key];
                 return (
                   <option key={item.id} value={item.id}>
-                    {isKm ? item.labelKm : `${item.labelKm} · ${item.labelEn}`}
+                    {isKm ? item.labelKm : item.labelEn}
                   </option>
                 );
               })}
             </select>
+
+            {(scriptType === 'storytelling' || scriptType === 'movie') && (
+              <div
+                role="group"
+                aria-label={isKm ? 'ប្រវែងរឿង' : 'Story length'}
+                className="inline-flex items-center rounded-md bg-sunk border border-line p-0.5 text-[11px]"
+              >
+                {(
+                  [
+                    { id: 'short', km: 'រឿងខ្លី', en: 'Short Story' },
+                    { id: 'long', km: 'រឿងវែង', en: 'Long Story' },
+                  ] as const
+                ).map((lenOpt) => (
+                  <button
+                    key={lenOpt.id}
+                    type="button"
+                    onClick={() => setStoryLength(lenOpt.id)}
+                    aria-pressed={storyLength === lenOpt.id}
+                    className={`px-2 py-0.5 rounded font-medium cursor-pointer transition-colors ${
+                      storyLength === lenOpt.id
+                        ? 'bg-surface text-ink shadow-2xs'
+                        : 'text-ink-3 hover:text-ink'
+                    }`}
+                  >
+                    {isKm ? lenOpt.km : lenOpt.en}
+                  </button>
+                ))}
+              </div>
+            )}
 
             <button
               type="button"
@@ -1322,10 +1484,45 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 
         {customMode && phase === 'idle' ? (
           <div className="space-y-2.5">
+            <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-sunk border border-line focus-within:border-ink-3">
+              <span className="text-xs font-medium text-ink-3 shrink-0">
+                {isKm ? 'ប្រធានបទ៖' : 'Topic:'}
+              </span>
+              <input
+                type="text"
+                value={scriptTopic}
+                onChange={(e) => setScriptTopic(e.target.value.slice(0, 300))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !isGeneratingScript) {
+                    e.preventDefault();
+                    void handleGenerateScript();
+                  }
+                }}
+                maxLength={300}
+                aria-label={isKm ? 'ប្រធានបទស្គ្រីប' : 'Script topic'}
+                placeholder={
+                  isKm
+                    ? 'បញ្ចូលប្រធានបទដើម្បីបង្កើតរឿង ឬការសន្ទនា (ឧ. ជួបគ្នានៅហាងកាហ្វេ, អាថ៌កំបាំងបណ្ណាល័យចាស់)…'
+                    : 'Enter a topic to generate a story, movie, or conversation (optional)…'
+                }
+                className="flex-1 min-w-0 bg-transparent text-xs sm:text-sm text-ink placeholder:text-ink-4 focus:outline-none"
+              />
+              {scriptTopic.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setScriptTopic('')}
+                  aria-label={isKm ? 'សម្អាតប្រធានបទ' : 'Clear topic'}
+                  className="text-xs text-ink-3 hover:text-ink px-1 cursor-pointer shrink-0"
+                >
+                  ×
+                </button>
+              )}
+            </div>
+
             <textarea
               value={customText}
               onChange={(e) => setCustomText(e.target.value.slice(0, 3000))}
-              rows={4}
+              rows={customText.length > 260 || storyLength === 'long' ? 7 : 4}
               maxLength={3000}
               placeholder={
                 isKm
@@ -1414,9 +1611,13 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 phase !== 'idle' && activeSentence.text.length > 220
                   ? 'text-base sm:text-lg'
                   : 'text-lg sm:text-2xl'
+              } ${
+                phase !== 'idle' && activeSentence.text.length > 360
+                  ? 'max-h-[300px] overflow-y-auto pr-1'
+                  : ''
               }`}
             >
-              {phase === 'idle' ? (
+              {phase === 'idle' && activeSentence.text.trim().length < 2 ? (
                 <span className="text-ink-3">
                   {isKm
                     ? 'ចុច ចាប់ផ្ដើម ដើម្បីស្ដាប់សំឡេងពីរអានប្រយោគខ្មែរ ឬអង់គ្លេស។'
@@ -1431,8 +1632,8 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 <span className="w-2 h-2 rounded-full bg-accent animate-ping" />
                 <span>
                   {isKm
-                    ? 'កំពុងបង្កើតសំឡេង AI ទាំងពីរ (Voice A & Voice B)…'
-                    : 'Generating AI voices (Voice A & Voice B)…'}
+                    ? 'កំពុងបង្កើតសំឡេង AI…'
+                    : 'Generating AI voice…'}
                 </span>
               </div>
             ) : (
@@ -1444,23 +1645,26 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 >
                   {voicesDirty
                     ? isKm
-                      ? `បានប្ដូរសំឡេង (${pair[0].name} / ${pair[1].name}) — ចុចប៊ូតុងដើម្បីបង្កើតម្ដងទៀត`
-                      : `Voices changed (${pair[0].name} / ${pair[1].name}) — click to generate again`
+                      ? `បានប្ដូរសំឡេង (${pair[0].name}) — ចុចប៊ូតុងដើម្បីបង្កើតម្ដងទៀត`
+                      : `Voice changed (${pair[0].name}) — click to generate again`
                     : isKm
-                    ? `សំឡេងបច្ចុប្បន្ន៖ ${pair[0].name} និង ${pair[1].name}`
-                    : `Current voices: ${pair[0].name} & ${pair[1].name}`}
+                    ? `សំឡេងបច្ចុប្បន្ន៖ ${pair[0].name}`
+                    : `Current voice: ${pair[0].name}`}
                 </span>
 
                 <button
                   type="button"
+                  disabled={isGeneratingScript}
                   onClick={() => {
                     const textToSpeak =
-                      customText.trim().length >= 2
+                      !customMode && activeSentence.text.trim().length >= 2
+                        ? activeSentence.text
+                        : customText.trim().length >= 2
                         ? customText
                         : activeSentence.text;
                     startRound(textToSpeak);
                   }}
-                  className={`ctl ctl-dark font-medium px-3.5 py-1.5 ${
+                  className={`ctl ctl-dark font-medium px-3.5 py-1.5 cursor-pointer disabled:opacity-50 ${
                     voicesDirty
                       ? 'ring-2 ring-accent/60 shadow-sm'
                       : ''
@@ -1512,7 +1716,13 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
             <span>{synthError}</span>
             <button
               type="button"
-              onClick={() => startRound(customMode ? customText : undefined)}
+              onClick={() =>
+                startRound(
+                  customText.trim().length >= 2
+                    ? customText
+                    : activeSentence.text
+                )
+              }
               className="ctl text-[11px] shrink-0"
             >
               {isKm ? 'សាកល្បងម្ដងទៀត' : 'Retry'}
@@ -1701,9 +1911,9 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         </div>
       )}
 
-      {/* Dual Voice A / Voice B cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4">
-        {(['A', 'B'] as const).map((side, idx) => {
+      {/* Single Voice card */}
+      <div className="grid grid-cols-1 gap-3 sm:gap-4">
+        {(['A'] as const).map((side, idx) => {
           const model = pair[idx];
           const clip = clips[idx];
           const isWinner = phase === 'revealed' && choice === side;
@@ -1712,8 +1922,8 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
           const isTie = phase === 'revealed' && choice === 'tie';
           const delta = eloDelta[idx];
           const isPlaying = playingSide === side;
-          const progress = side === 'A' ? progressA : progressB;
-          const heard = side === 'A' ? heardA : heardB;
+          const progress = progressA;
+          const heard = heardA;
 
           return (
             <div
@@ -1729,42 +1939,32 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               }`}
             >
               {/* Card top row: Voice badge + dropdown list + status/provider */}
-              <div className="flex items-center justify-between gap-2 mb-4">
-                <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                  {phase === 'revealed' ? (
-                    <div className="w-7 h-7 rounded-full bg-sunk border border-line flex items-center justify-center shrink-0">
-                      <VoiceLogo model={model} size={18} />
-                    </div>
-                  ) : (
-                    <span
-                      className={`w-7 h-7 rounded-full flex items-center justify-center font-mono text-xs font-semibold shrink-0 transition-colors ${
-                        isPlaying
-                          ? 'bg-accent text-on-accent'
-                          : heard
-                          ? 'bg-ink text-surface'
-                          : 'bg-sunk text-ink-2 border border-line'
-                      }`}
-                    >
-                      {side}
-                    </span>
-                  )}
+              <div className="flex items-start justify-between gap-2 mb-4">
+                <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                  <div
+                    className={`w-7 h-7 mt-0.5 rounded-full flex items-center justify-center shrink-0 border transition-colors ${
+                      isPlaying
+                        ? 'bg-accent text-on-accent border-accent'
+                        : 'bg-sunk text-ink-2 border-line'
+                    }`}
+                  >
+                    <VoiceLogo model={model} size={18} />
+                  </div>
 
                   <div className="min-w-0 flex-1">
-                    <select
-                      aria-label={isKm ? `ជ្រើសរើសសំឡេង ${side}` : `Select Voice ${side}`}
-                      value={side === 'A' ? selectedVoiceAId : selectedVoiceBId}
-                      onChange={(e) =>
-                        void handleSelectSideVoice(side, e.target.value)
-                      }
-                      className="w-full max-w-[230px] px-2.5 py-1.5 rounded-lg bg-sunk border border-line text-xs sm:text-sm font-medium text-ink focus:outline-none focus:border-ink cursor-pointer truncate"
-                    >
-                      <option value="auto">
-                        {isKm
-                          ? `🎲 សំឡេង ${side} (ចៃដន្យ / Auto)`
-                          : `🎲 Voice ${side} (Auto Random)`}
-                      </option>
-                      {getVoicesGroupedByLanguage(allVoices).map(
-                        ({ group, voices }) => (
+                    {(() => {
+                      const activeScriptText =
+                        customMode && phase === 'idle'
+                          ? customText
+                          : activeSentence.text;
+                      const detectedChars = extractDetectedCharacters(activeScriptText);
+                      const showStoryVoices =
+                        scriptType === 'storytelling' ||
+                        scriptType === 'movie' ||
+                        detectedChars.length >= 2;
+                      const groupedVoices = getVoicesGroupedByLanguage(allVoices);
+                      const renderVoiceOptGroups = () =>
+                        groupedVoices.map(({ group, voices }) => (
                           <optgroup
                             key={group.key}
                             label={`${group.flag} ${isKm ? group.km : group.en}`}
@@ -1783,9 +1983,109 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                               </option>
                             ))}
                           </optgroup>
-                        )
-                      )}
-                    </select>
+                        ));
+
+                      const firstLower = (detectedChars[0] ?? '').toLowerCase();
+                      const isFirstTitleSlot =
+                        firstLower === 'ចំណងជើងនៃរឿងនិទាន' ||
+                        firstLower === 'ចំណងជើងរឿង' ||
+                        firstLower === 'ចំណងជើង' ||
+                        firstLower === 'story title' ||
+                        firstLower === 'movie title' ||
+                        firstLower === 'title';
+
+                      const char1Label = detectedChars[0]
+                        ? isFirstTitleSlot
+                          ? isKm
+                            ? 'ការប្រកាសរឿង (ចំណងជើង)'
+                            : 'Story Announcer (Title)'
+                          : `${isKm ? 'តួអង្គ ១' : 'Voice 1'} (${detectedChars[0]})`
+                        : isKm
+                        ? 'ការប្រកាសរឿង / តួអង្គ ១'
+                        : 'Story Announcer / Voice 1';
+                      const char2Label = detectedChars[1]
+                        ? `${isKm ? 'តួអង្គ ២' : 'Voice 2'} (${detectedChars[1]})`
+                        : isKm
+                        ? 'តួអង្គ ២ (សំឡេងបន្ថែម)'
+                        : 'Character 2 Voice';
+                      const char3Label = detectedChars[2]
+                        ? `${isKm ? 'តួអង្គ ៣' : 'Voice 3'} (${detectedChars[2]})`
+                        : isKm
+                        ? 'តួអង្គ ៣ (សំឡេងបន្ថែម)'
+                        : 'Character 3 Voice';
+
+                      return (
+                        <>
+                          {showStoryVoices && (
+                            <span className="block text-[10px] font-medium text-ink-3 mb-1 truncate">
+                              {char1Label}
+                            </span>
+                          )}
+                          <select
+                            aria-label={isKm ? 'ជ្រើសរើសសំឡេង' : 'Select Voice'}
+                            value={selectedVoiceAId}
+                            onChange={(e) =>
+                              void handleSelectSideVoice(side, e.target.value)
+                            }
+                            className={`w-full ${
+                              showStoryVoices ? 'max-w-full' : 'max-w-[260px]'
+                            } px-2.5 py-1.5 rounded-lg bg-sunk border border-line text-xs sm:text-sm font-medium text-ink focus:outline-none focus:border-ink cursor-pointer truncate`}
+                          >
+                            <option value="auto">
+                              {isKm
+                                ? '🎲 សំឡេងចៃដន្យ (Auto)'
+                                : '🎲 Auto Random Voice'}
+                            </option>
+                            {renderVoiceOptGroups()}
+                          </select>
+
+                          {showStoryVoices && (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-2">
+                              <div className="min-w-0">
+                                <span className="block text-[10px] font-medium text-ink-3 mb-1 truncate">
+                                  {char2Label}
+                                </span>
+                                <select
+                                  aria-label={char2Label}
+                                  value={selectedStoryVoice2Id}
+                                  onChange={(e) =>
+                                    handleSelectStoryVoice(2, e.target.value)
+                                  }
+                                  className="w-full px-2.5 py-1.5 rounded-lg bg-sunk border border-line text-xs sm:text-sm font-medium text-ink focus:outline-none focus:border-ink cursor-pointer truncate"
+                                >
+                                  <option value="auto">
+                                    {isKm
+                                      ? '🎲 តួអង្គ ២ (Auto)'
+                                      : '🎲 Character 2 (Auto)'}
+                                  </option>
+                                  {renderVoiceOptGroups()}
+                                </select>
+                              </div>
+                              <div className="min-w-0">
+                                <span className="block text-[10px] font-medium text-ink-3 mb-1 truncate">
+                                  {char3Label}
+                                </span>
+                                <select
+                                  aria-label={char3Label}
+                                  value={selectedStoryVoice3Id}
+                                  onChange={(e) =>
+                                    handleSelectStoryVoice(3, e.target.value)
+                                  }
+                                  className="w-full px-2.5 py-1.5 rounded-lg bg-sunk border border-line text-xs sm:text-sm font-medium text-ink focus:outline-none focus:border-ink cursor-pointer truncate"
+                                >
+                                  <option value="auto">
+                                    {isKm
+                                      ? '🎲 តួអង្គ ៣ (Auto)'
+                                      : '🎲 Character 3 (Auto)'}
+                                  </option>
+                                  {renderVoiceOptGroups()}
+                                </select>
+                              </div>
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
                     {phase === 'revealed' && (
                       <div className="text-xs text-ink-3 flex items-center gap-1.5 font-mono tabular-nums mt-1">
                         <span>{model.provider}</span>
@@ -1907,19 +2207,46 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                       }
                       playClip(side);
                     }}
-                    onSeek={(frac) => {
+                    onSeek={(frac, commit = true) => {
                       if (!clip) return;
                       if (side === 'A') setProgressA(frac);
                       else setProgressB(frac);
                       if (isPlaying) {
                         voiceSynth.seek(frac, clip);
-                      } else {
+                      } else if (commit) {
                         playClip(side, clip, false, frac);
                       }
                     }}
                     lang={lang}
                   />
                 )}
+                {(() => {
+                  const previewChars =
+                    clip?.characterCast?.map((c) => `${c.speaker} (${c.voiceName})`) ??
+                    (scriptType === 'storytelling' || scriptType === 'movie'
+                      ? extractDetectedCharacters(
+                          customMode && phase === 'idle'
+                            ? customText
+                            : activeSentence.text
+                        )
+                      : []);
+                  if (previewChars.length < 2) return null;
+                  return (
+                    <p className="mt-2 text-[11px] text-ink-3 leading-snug truncate">
+                      🎭{' '}
+                      {clip?.characterCast
+                        ? isKm
+                          ? `សំឡេងតួអង្គ ${previewChars.length} នាក់៖ `
+                          : `${previewChars.length} Character Voices: `
+                        : isKm
+                        ? `តួអង្គក្នុងរឿង (${previewChars.length})៖ `
+                        : `Story Characters (${previewChars.length}): `}
+                      <span className="text-ink-2 font-medium">
+                        {previewChars.join(' · ')}
+                      </span>
+                    </p>
+                  );
+                })()}
               </div>
 
               {/* Download voice button */}
@@ -1937,18 +2264,15 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                   }
                   const a = document.createElement('a');
                   a.href = clip.audioUrl;
-                  const fileSlug =
-                    phase === 'revealed'
-                      ? `${model.name.toLowerCase().replace(/\s+/g, '-')}-voice-${side.toLowerCase()}`
-                      : `vocal-ai-voice-${side.toLowerCase()}`;
+                  const fileSlug = `${model.name.toLowerCase().replace(/\s+/g, '-')}-voice`;
                   a.download = `${fileSlug}.wav`;
                   document.body.appendChild(a);
                   a.click();
                   a.remove();
                   onShowToast(
                     isKm
-                      ? `កំពុងទាញយកសំឡេង ${side} (WAV 24kHz)…`
-                      : `Downloading Voice ${side} (24kHz WAV)…`
+                      ? 'កំពុងទាញយកសំឡេង (WAV 24kHz)…'
+                      : 'Downloading Voice (24kHz WAV)…'
                   );
                 }}
                 className={`w-full py-2.5 px-4 rounded-lg text-sm font-medium transition-all flex items-center justify-center gap-2 ${
@@ -1978,11 +2302,11 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                       : 'Generating voice…'
                     : clip?.audioUrl
                     ? isKm
-                      ? `ទាញយកសំឡេង ${side} (.wav)`
-                      : `Download Voice ${side} (.wav)`
+                      ? 'ទាញយកសំឡេង (.wav)'
+                      : 'Download Voice (.wav)'
                     : isKm
-                    ? `ទាញយកសំឡេង ${side}`
-                    : `Download Voice ${side}`}
+                    ? 'ទាញយកសំឡេង'
+                    : 'Download Voice'}
                 </span>
               </button>
             </div>
@@ -1990,38 +2314,8 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         })}
       </div>
 
-      {/* Expressive round tie button */}
-      {phase === 'listen' && activeSentence.category === 'expressive' && (
-        <div className="flex justify-center">
-          <button
-            type="button"
-            disabled={!bothHeard}
-            onClick={() => handleVote('tie')}
-            className="ctl text-xs disabled:opacity-40 disabled:cursor-not-allowed"
-          >
-            <span>{isKm ? 'ស្ដាប់ទៅដូចគ្នា' : 'Both sound the same'}</span>
-            {bothHeard && (
-              <kbd className="hidden sm:inline-block font-mono text-[10px] text-ink-3 ml-1">
-                T
-              </kbd>
-            )}
-          </button>
-        </div>
-      )}
-
       {/* Desktop keyboard shortcut footer bar */}
       <div className="hidden sm:flex items-center justify-center gap-5 text-[11px] text-ink-3 pt-1">
-        <span>
-          <kbd className="font-mono text-ink-2">←</kbd>{' '}
-          <kbd className="font-mono text-ink-2">→</kbd>{' '}
-          {isKm ? 'ជ្រើសរើស' : 'pick'}
-        </span>
-        {activeSentence.category === 'expressive' && (
-          <span>
-            <kbd className="font-mono text-ink-2">T</kbd>{' '}
-            {isKm ? 'ដូចគ្នា' : 'same'}
-          </span>
-        )}
         <span>
           <kbd className="font-mono text-ink-2">Space</kbd>{' '}
           {isKm ? 'ចាក់ / ផ្អាក' : 'play / pause'}
@@ -2032,7 +2326,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         </span>
         <span>
           <kbd className="font-mono text-ink-2">Enter</kbd>{' '}
-          {isKm ? 'បន្ទាប់' : 'next'}
+          {isKm ? 'បង្កើត' : 'generate'}
         </span>
       </div>
     </div>
